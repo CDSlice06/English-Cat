@@ -95,6 +95,7 @@ Page({
     examTotal: 0,
     examLoading: false,
     mineLoading: false,
+    mineError: '',
     starting: false,
     startingTitle: '',
     error: ''
@@ -138,13 +139,16 @@ Page({
 
   // 我的导入：只取摘要，按当前级别过滤
   loadMine() {
-    this.setData({ mineLoading: true })
+    this.setData({ mineLoading: true, mineError: '' })
     listArticles()
       .then((items) => {
-        this.setData({ mineLoading: false })
+        this.setData({ mineLoading: false, mineError: '' })
         this.applyMine(this.data.level, items || [])
       })
-      .catch(() => this.setData({ mineLoading: false }))
+      .catch(() => this.setData({
+        mineLoading: false,
+        mineError: '书架没加载出来，可能是网络问题，点这里重试'
+      }))
   },
 
   applyMine(level, mineAll) {

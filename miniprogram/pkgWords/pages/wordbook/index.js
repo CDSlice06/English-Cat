@@ -28,6 +28,36 @@ function itemMatches(item, query) {
   ))
 }
 
+// AI 补齐的搭配按词缓存在本地：同一个词只生成一次，下次打开直接显示
+const AI_PATTERN_KEY = 'wordbookAiPatterns'
+let aiPatterns = null
+
+function loadAiPatterns() {
+  if (aiPatterns) return aiPatterns
+  try {
+    const saved = wx.getStorageSync(AI_PATTERN_KEY)
+    aiPatterns = saved && typeof saved === 'object' ? saved : {}
+  } catch (error) {
+    aiPatterns = {}
+  }
+  return aiPatterns
+}
+
+function readAiPatterns(word) {
+  const key = String(word || '').toLowerCase()
+  return key ? (loadAiPatterns()[key] || null) : null
+}
+
+function saveAiPatterns(word, data) {
+  const key = String(word || '').toLowerCase()
+  if (!key) return
+  const cache = loadAiPatterns()
+  cache[key] = data
+  try {
+    wx.setStorageSync(AI_PATTERN_KEY, cache)
+  } catch (error) {}
+}
+
 // createdAt 可能是日期对象、时间戳或 ISO 字符串，统一转成时间再排序
 function timeOf(value) {
   if (!value) return 0
@@ -71,6 +101,8 @@ Page({
     searchEmptyText: '',
     draft: '',
     suggestions: [],
+    // 搜索框下方的词典联想：输入 1 个字母就能看到词库里还有哪些词没收录
+    searchSuggest: [],
     // 联想列表的最大高度：跟着屏幕高度走，避免展开后被输入法挡住
     suggestMax: 200,
     adding: false,
@@ -168,6 +200,11 @@ Page({
 
   reload() {
     this.load(true)
+  },
+
+  // 直接进背诵模式：生词本里「不记得」的词就是复习池，不用再绕到个人页
+  goRecite() {
+    wx.navigateTo({ url: '/pkgWords/pages/memorize/index' })
   },
 
   // 看自己画的记忆草图，点开用系统图片查看器放大
@@ -351,7 +388,8 @@ Page({
     items.forEach((item) => {
       if (!item || !item.word) return
       if (Array.isArray(item.meanings) && item.meanings.length) return
-      const key = String(item.word).toLowerCase()
+      // 保留原大小写：US 不能拿 us（代词）的释义来补
+      const key = String(item.word).trim()
       if (missing.indexOf(key) < 0) missing.push(key)
     })
     if (!missing.length) return
@@ -361,7 +399,8 @@ Page({
       const next = (this.data.items || []).map((item) => {
         if (!item || !item.word) return item
         if (Array.isArray(item.meanings) && item.meanings.length) return item
-        const hit = map[String(item.word).toLowerCase()]
+        const word = String(item.word)
+        const hit = map[word] || map[word.toLowerCase()]
         if (!hit || !Array.isArray(hit.meanings) || !hit.meanings.length) return item
         changed = true
         return Object.assign({}, item, {
@@ -380,6 +419,10 @@ Page({
       // 生词本只存词条，派生/形近靠云函数补：本次会话查过的先从 freqMap 里贴上，不闪
       const held = this.freqMap[String(item.word || '').toLowerCase()] || {}
       const extra = wordExtras.extrasOf(item.word)
+      const ai = readAiPatterns(item.word) || {}
+      // 搭配优先级：AI 补全 > 云端语料搭配 > 本地手写句型
+      const patterns = ai.patterns || (Array.isArray(held.patterns) && held.patterns.length ? held.patterns : wordPatterns.patternsOf(item.word))
+      const patternExample = ai.patternExample || held.patternExample || wordPatterns.exampleOf(item.word)
       return {
         id: item.id,
         word: item.word,
@@ -389,9 +432,9 @@ Page({
         // 星级取四级/六级里较高的一档，生词本不再区分备考级别
         star: Number(held.star) || 0,
         starLabel: cet.starLabel(Number(held.star) || 0),
-        // 这个词的常用句型跟词条一起渲染，比如 strive 会带出 strive to do sth
-        patterns: wordPatterns.patternsOf(item.word),
-        patternExample: wordPatterns.exampleOf(item.word),
+        // 这个词的常用句型跟词条一起渲染：云端语料搭配、AI 补全或本地手写句型
+        patterns,
+        patternExample,
         synonyms: extra.synonyms,
         family: held.family || [],
         similar: held.similar || [],
@@ -437,14 +480,32 @@ Page({
             // 两套标尺取更高的一档，避免用户以为要分开背两套词
             star: Math.max(Number(hit.freq4) || 0, Number(hit.freq6) || 0),
             family: Array.isArray(hit.family) ? hit.family : [],
-            similar: Array.isArray(hit.similar) ? hit.similar : []
+            similar: Array.isArray(hit.similar) ? hit.similar : [],
+            // 云端语料搭配：词卡上的常用搭配和例句
+            patterns: Array.isArray(hit.patterns) ? hit.patterns : [],
+            patternExample: hit.patternExample || ''
           }
-          : { star: 0, family: [], similar: [] }
+          : { star: 0, family: [], similar: [], patterns: [], patternExample: '' }
       })
       const items = (this.data.items || []).map((item) => {
         const hit = this.freqMap[String(item.word || '').toLowerCase()]
         if (!hit) return item
-        return Object.assign({}, item, hit, { starLabel: cet.starLabel(hit.star) })
+        const patch = {
+          star: hit.star,
+          starLabel: cet.starLabel(hit.star),
+          family: hit.family,
+          similar: hit.similar
+        }
+        const ai = readAiPatterns(item.word) || {}
+        // AI 补过的搭配优先保留；云端语料搭配覆盖本地手写句型
+        if (ai.patterns) {
+          patch.patterns = ai.patterns
+          patch.patternExample = ai.patternExample || hit.patternExample || ''
+        } else if (hit.patterns.length) {
+          patch.patterns = hit.patterns
+          patch.patternExample = hit.patternExample || item.patternExample || ''
+        }
+        return Object.assign({}, item, patch)
       })
       this.setData({ items }, () => this.applyTab())
     }).catch(() => {})
@@ -553,13 +614,126 @@ Page({
   onSearchInput(event) {
     // 搜索会隐藏部分词，勾选一并清空
     if (this.data.managing) this.selectedIds = []
-    this.setData({ query: event.detail.value }, () => this.applyTab())
+    const query = event.detail.value
+    this.setData({ query }, () => {
+      this.applyTab()
+      this.fetchSearchSuggest(query)
+    })
   },
 
   clearSearch() {
     if (!this.data.query) return
     if (this.data.managing) this.selectedIds = []
-    this.setData({ query: '' }, () => this.applyTab())
+    if (this.searchSuggestTimer) clearTimeout(this.searchSuggestTimer)
+    this.searchSeq = (this.searchSeq || 0) + 1
+    this.setData({ query: '', searchSuggest: [] }, () => this.applyTab())
+  },
+
+  // 搜索框联想：本地词表先出结果，云端词库再补生僻词和专名；
+  // 已经在生词本里的词不再重复推荐
+  fetchSearchSuggest(value) {
+    const text = String(value || '').trim()
+    if (this.searchSuggestTimer) clearTimeout(this.searchSuggestTimer)
+    this.searchSeq = (this.searchSeq || 0) + 1
+    const seq = this.searchSeq
+    if (!text || /[\u4e00-\u9fff]/.test(text)) {
+      if (this.data.searchSuggest.length) this.setData({ searchSuggest: [] })
+      return
+    }
+    const limit = text.length === 1 ? 8 : 6
+    this.applySearchSuggest(localWords.suggest(text, limit).map(toSuggestion))
+    this.searchSuggestTimer = setTimeout(() => {
+      wordbook.suggest(text, limit).then((list) => {
+        if (seq !== this.searchSeq) return
+        if (String(this.data.query || '').trim() !== text) return
+        // 云端没查到就保留本地候选，别闪一下清空
+        if (!list.length) return
+        this.applySearchSuggest(list.map(toSuggestion))
+      })
+    }, 150)
+  },
+
+  applySearchSuggest(list) {
+    const collected = {}
+    ;(this.data.items || []).concat(this.data.phraseItems || []).forEach((item) => {
+      collected[String(item.word || '').toLowerCase()] = true
+    })
+    const seen = {}
+    const out = []
+    ;(Array.isArray(list) ? list : []).forEach((item) => {
+      const key = String(item.word || '').toLowerCase()
+      if (!key || seen[key] || collected[key]) return
+      seen[key] = true
+      out.push(item)
+    })
+    this.setData({ searchSuggest: out.slice(0, 8) })
+  },
+
+  openSearchSuggest(event) {
+    const word = String(event.currentTarget.dataset.word || '').trim()
+    if (!word) return
+    const item = (this.data.searchSuggest || []).find((entry) => entry.word === word)
+    this.setData({ searchSuggest: [] })
+    this.openRelated({
+      currentTarget: {
+        dataset: { word, def: (item && item.meaningText) || '' }
+      }
+    })
+  },
+
+  // 搜索结果里直接收藏：云端会自动补音标和释义，不用先切到添加框
+  addSearchSuggest(event) {
+    const word = String(event.currentTarget.dataset.word || '').trim()
+    if (!word || this.data.adding) return
+    this.setData({ adding: true })
+    wordbook.addWord({ word, source: 'manual' }).then((data) => {
+      this.setData({
+        adding: false,
+        searchSuggest: (this.data.searchSuggest || []).filter((item) => item.word !== word)
+      })
+      wx.showToast({ title: data.existed ? '这个词已在词库' : '已收进词库', icon: data.existed ? 'none' : 'success' })
+      return this.load(true)
+    }).catch(() => {
+      this.setData({ adding: false })
+      wx.showToast({ title: '收录失败，请重试', icon: 'none' })
+    })
+  },
+
+  // 词库里没有现成搭配时，按词调用大模型补 3 条固定搭配和 1 个例句；
+  // 云端按词缓存，同一个词全平台只生成一次
+  enrichWord(event) {
+    const id = String(event.currentTarget.dataset.id || '')
+    const item = (this.data.items || []).find((entry) => entry.id === id)
+    if (!item || this.data.busyId) return
+    const meaning = (item.meanings || [])
+      .map((entry) => entry.definition)
+      .filter(Boolean)
+      .slice(0, 2)
+      .join('；')
+    this.setData({ busyId: id })
+    wordbook.enrich(item.word, meaning).then((data) => {
+      if (!data) {
+        this.setData({ busyId: '' })
+        wx.showToast({ title: '生成失败，请稍后再试', icon: 'none' })
+        return
+      }
+      const patterns = (data.collocations || [])
+        .map((row) => ({ text: row.pattern, gloss: row.gloss }))
+        .filter((row) => row.text)
+      if (!patterns.length) {
+        this.setData({ busyId: '' })
+        wx.showToast({ title: '没有生成有效搭配', icon: 'none' })
+        return
+      }
+      const patch = { patterns, patternExample: data.example || '' }
+      saveAiPatterns(item.word, patch)
+      this.setData({
+        busyId: '',
+        items: (this.data.items || []).map((entry) => (
+          entry.id === id ? Object.assign({}, entry, patch) : entry
+        ))
+      })
+    })
   },
 
   switchTab(event) {

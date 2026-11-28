@@ -2,12 +2,16 @@
 // 三档：不认识退两档、模糊退一档、认识连续两次升一档；档位由系统维护，不靠用户手动毕业。
 const checkin = require('./checkin')
 const wordbook = require('./wordbook')
+const grammarbook = require('./grammarbook')
 
 const DAY = 24 * 60 * 60 * 1000
 const INTERVALS = [1, 3, 7, 15, 30, 90, 180]
 const LOG_KEY = 'reviewLog'
 const PENDING_KEY = 'reviewPending'
 const MIGRATED_KEY = 'reviewMigrated'
+// 语法卡用独立日志和待同步队列，避免和单词的进度互相覆盖
+const GRAMMAR_PENDING_KEY = 'grammarReviewPending'
+const GRAMMAR_MIGRATED_KEY = 'grammarReviewMigrated'
 // 每日复习目标：单词 30 条、词组 20 条、语法 10 条，用户可以在复习页顶部直接改。
 // 目标不是硬上限：到期不够时，会从最近将到期的条目里提前补足，保证每天的复习量。
 const TARGET_KEY = 'reviewTargets'
@@ -30,35 +34,35 @@ function writeLog(log, key) {
   } catch (error) {}
 }
 
-function readPending() {
+function readPending(key) {
   try {
-    const saved = wx.getStorageSync(PENDING_KEY)
+    const saved = wx.getStorageSync(key || PENDING_KEY)
     return saved && typeof saved === 'object' ? saved : {}
   } catch (error) {
     return {}
   }
 }
 
-function writePending(pending) {
+function writePending(pending, key) {
   try {
-    wx.setStorageSync(PENDING_KEY, pending)
+    wx.setStorageSync(key || PENDING_KEY, pending)
   } catch (error) {}
 }
 
-function markPending(id, at) {
-  const pending = readPending()
+function markPending(id, at, key) {
+  const pending = readPending(key)
   pending[id] = at
-  writePending(pending)
+  writePending(pending, key)
 }
 
 // 只清掉「这一次推上去的那条」：如果请求还在路上时又复习了同一个词，
 // 新的待同步记录必须留着，不能被旧请求的返回值顺手删掉
-function clearPending(id, at) {
-  const pending = readPending()
+function clearPending(id, at, key) {
+  const pending = readPending(key)
   if (!Object.prototype.hasOwnProperty.call(pending, id)) return
   if (at && pending[id] !== at) return
   delete pending[id]
-  writePending(pending)
+  writePending(pending, key)
 }
 
 function readFlag(key) {
@@ -414,8 +418,8 @@ function advance(id, entry, result, options) {
   // 复习一个词就算今天打过卡
   checkin.mark('review')
 
-  // 语法卡只存在本地：云端语法本没有排期字段，跳过上云推送
-  if (!options || options.sync !== false) pushReview(id, log[id])
+  // 语法卡和单词一样把排期推到各自的内容条目上，换手机也能接着复习
+  if (!options || options.sync !== false) pushReview(id, log[id], options)
   return {
     stage: nextStage,
     due,
@@ -428,8 +432,10 @@ function advance(id, entry, result, options) {
 }
 
 // 单条进度立刻上云；失败就留在待同步里，下次进复习页补推
-function pushReview(id, entry) {
-  markPending(id, entry.lastAt)
+function pushReview(id, entry, options) {
+  const grammar = Boolean(options && options.sync === 'grammar')
+  const pendingKey = grammar ? GRAMMAR_PENDING_KEY : PENDING_KEY
+  markPending(id, entry.lastAt, pendingKey)
   const payload = {}
   payload[id] = {
     stage: entry.stage,
@@ -437,28 +443,35 @@ function pushReview(id, entry) {
     streak: entry.streak || 0,
     lastAt: entry.lastAt
   }
-  return wordbook.syncReview(payload)
-    .then(() => clearPending(id, entry.lastAt))
+  const sync = grammar ? grammarbook.syncReview : wordbook.syncReview
+  return sync(payload)
+    .then(() => clearPending(id, entry.lastAt, pendingKey))
     .catch(() => {})
 }
 
 // 老版本只把进度存在本地，升级后把整份日志推一次上云；之后再补推离线期间的记录
-function syncOnce() {
-  if (!readFlag(MIGRATED_KEY)) {
-    const log = readLog()
+function syncOnce(options) {
+  const grammar = Boolean(options && options.sync === 'grammar')
+  const logKey = options && options.logKey
+  const pendingKey = grammar ? GRAMMAR_PENDING_KEY : PENDING_KEY
+  const migratedKey = grammar ? GRAMMAR_MIGRATED_KEY : MIGRATED_KEY
+
+  if (!readFlag(migratedKey)) {
+    const log = readLog(logKey)
     Object.keys(log).forEach((id) => {
       const entry = log[id]
       const at = typeof entry === 'number' ? entry : Number(entry && entry.lastAt) || 0
-      if (at) markPending(id, at)
+      if (at) markPending(id, at, pendingKey)
     })
-    writeFlag(MIGRATED_KEY, true)
+    writeFlag(migratedKey, true)
   }
 
-  const pending = readPending()
-  const ids = Object.keys(pending)
+  const pending = readPending(pendingKey)
+  // 云端一次最多收 300 条；多出来的留在待同步里，下次进复习页再推
+  const ids = Object.keys(pending).slice(0, 300)
   if (!ids.length) return Promise.resolve({ synced: 0 })
 
-  const log = readLog()
+  const log = readLog(logKey)
   const payload = {}
   ids.forEach((id) => {
     const raw = log[id]
@@ -473,7 +486,7 @@ function syncOnce() {
   })
 
   if (!Object.keys(payload).length) {
-    writePending({})
+    writePending({}, pendingKey)
     return Promise.resolve({ synced: 0 })
   }
 
@@ -484,25 +497,32 @@ function syncOnce() {
     sentAt[id] = pending[id]
   })
 
-  return wordbook.syncReview(payload)
+  const sync = grammar ? grammarbook.syncReview : wordbook.syncReview
+  return sync(payload)
     .then((data) => {
-      const latest = readPending()
+      const latest = readPending(pendingKey)
       Object.keys(sentAt).forEach((id) => {
         if (latest[id] === sentAt[id]) delete latest[id]
       })
-      writePending(latest)
+      writePending(latest, pendingKey)
       return data || { synced: 0 }
     })
     .catch(() => ({ synced: 0 }))
 }
 
 // 语法本用：读一张卡最近一次自评（不认识 / 模糊 / 认识）。
-// 没有记录就是新收进来的「待复习」；老记录没有 lastResult 时按档位粗略还原。
-function stateOf(id, options) {
+// 本地没有记录时用云端排期还原，换手机后卡片状态也能对上。
+function stateOf(id, options, item) {
   const raw = readLog(options && options.logKey)[id]
-  if (!raw || typeof raw !== 'object') return ''
-  if (raw.lastResult) return raw.lastResult
-  const stage = clampStage(raw.stage)
+  if (raw && typeof raw === 'object') {
+    if (raw.lastResult) return raw.lastResult
+    const stage = clampStage(raw.stage)
+    if (stage >= INTERVALS.length - 1) return 'known'
+    if (stage >= 3) return 'fuzzy'
+    return 'unknown'
+  }
+  if (!item || !(Number(item.reviewAt) > 0)) return ''
+  const stage = clampStage(item.reviewStage)
   if (stage >= INTERVALS.length - 1) return 'known'
   if (stage >= 3) return 'fuzzy'
   return 'unknown'

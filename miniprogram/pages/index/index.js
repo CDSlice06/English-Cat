@@ -5,8 +5,8 @@ const review = require('../../services/review')
 const checkin = require('../../services/checkin')
 const starter = require('../../services/starter')
 
-// 语法卡的排期只存本地，和单词的 reviewLog 分开，首页计划要用同一份口径
-const GRAMMAR_OPTIONS = { logKey: 'grammarReviewLog', sync: false }
+// 语法卡和单词分开存日志，但同样同步云端；首页计划要用同一份口径
+const GRAMMAR_OPTIONS = { logKey: 'grammarReviewLog', sync: 'grammar' }
 
 // 点猫时的随机回应，连点三次触发一句彩蛋
 const CAT_LINES = ['喵~', '摸摸头，继续读吧', '今天也要读懂一点点', '我在这儿陪着你']
@@ -333,7 +333,7 @@ Page({
       // 与词汇页同口径：只统计本篇词表里真实存在的已掌握词
       mastered: vocab.mastered,
       // 有真实文章，或任何一处已有动作，就不再是「还没有开始」
-      hasProgress: !article.isDemo || unit.masteredWords.length > 0 || progress.completed > 0 || progress.practicePassed > 0,
+      hasProgress: !article.isDemo || (unit.masteredWords || []).length > 0 || progress.completed > 0 || progress.practicePassed > 0,
       nextUnit: readingMode
         ? {
           label: '阅读全文',

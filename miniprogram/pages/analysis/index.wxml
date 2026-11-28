@@ -41,6 +41,7 @@
       </view>
       <progress-bar percent="{{percent}}" label="语法点已看进度" />
       <text wx:if="{{aiPending}}" class="ai-note">猫猫正在补充语法讲解，稍后重新进入本页会自动更新</text>
+      <text wx:elif="{{aiStalled}}" class="ai-note">精讲这次没生成好，先按现有讲解学；稍后重新进入本页会再试一次</text>
       <cat-image custom-class="summary-cat" name="idea-bulb" size="small" />
     </view>
 

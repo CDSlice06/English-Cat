@@ -90,7 +90,7 @@
       </view>
     </view>
 
-    <text class="swipe-hint">左滑卡片，可快速「掌握 / 收藏」</text>
+    <text class="swipe-hint">左滑卡片，可快速「掌握 / 收藏」；新词标记掌握后会自动进入生词本，次日开始复习</text>
 
     <view class="word-list">
       <view wx:for="{{words}}" wx:key="id" class="swipe-row">

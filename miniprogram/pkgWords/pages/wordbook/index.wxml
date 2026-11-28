@@ -36,6 +36,7 @@
             <text>记得 {{counts.known}}</text>
           </view>
         </view>
+        <view wx:if="{{counts.unknown}}" class="shelf-review" catchtap="goRecite">开始背诵 · 复习生词</view>
       </view>
     </view>
 
@@ -92,6 +93,24 @@
         bind:input="onSearchInput"
       />
       <view wx:if="{{query}}" class="search-clear" bind:tap="clearSearch">清空</view>
+    </view>
+
+    <view wx:if="{{searchSuggest.length}}" class="suggest-box search-suggest">
+      <view
+        wx:for="{{searchSuggest}}"
+        wx:key="word"
+        class="suggest-item"
+        hover-class="suggest-item-hover"
+        bind:tap="openSearchSuggest"
+        data-word="{{item.word}}"
+      >
+        <view class="suggest-main">
+          <text class="suggest-word en">{{item.word}}</text>
+          <text wx:if="{{item.phonetic}}" class="suggest-phonetic">{{item.phonetic}}</text>
+          <text class="suggest-add" catchtap="addSearchSuggest" data-word="{{item.word}}">收藏</text>
+        </view>
+        <text wx:if="{{item.meaningText}}" class="suggest-def">{{item.meaningText}}</text>
+      </view>
     </view>
 
     <view class="segmented enter d3">
@@ -189,6 +208,12 @@
             </view>
           </view>
           <text wx:if="{{item.patternExample}}" class="wb-pattern-example en">例：{{item.patternExample}}</text>
+        </view>
+        <view wx:else class="wb-patterns">
+          <text class="wb-patterns-label">常用搭配</text>
+          <text class="wb-enrich" catchtap="enrichWord" data-id="{{item.id}}">
+            {{busyId === item.id ? '正在生成…' : 'AI 补全搭配和例句'}}
+          </text>
         </view>
 
         <view wx:if="{{item.synonyms.length}}" class="wb-syns">

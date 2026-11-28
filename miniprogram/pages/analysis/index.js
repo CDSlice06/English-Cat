@@ -23,6 +23,7 @@ Page({
     percent: 0,
     nextReady: false,
     aiPending: false,
+    aiStalled: false,
     expanded: {},
     saving: false,
     savingId: '',
@@ -127,6 +128,7 @@ Page({
       percent: points.length ? Math.round((viewedCount / points.length) * 100) : 0,
       nextReady: !points.length || viewedCount === points.length,
       aiPending,
+      aiStalled: false,
       expanded
     }
     // 签名只取影响界面的关键字段：一致就不 setData，回页不再整页重建
@@ -167,7 +169,11 @@ Page({
 
   scheduleAiRefresh() {
     this.clearAiTimer()
-    if ((this.aiPolls || 0) >= MAX_AI_POLLS) return
+    if ((this.aiPolls || 0) >= MAX_AI_POLLS) {
+      // 轮询到上限还没好：停掉转圈，给出静止提示，避免页面看起来永远卡住
+      this.setData({ aiPending: false, aiStalled: true })
+      return
+    }
     this.aiPolls = (this.aiPolls || 0) + 1
     this.aiTimer = setTimeout(() => {
       this.aiTimer = null

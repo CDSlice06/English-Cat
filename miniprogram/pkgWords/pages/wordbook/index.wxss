@@ -123,6 +123,19 @@
 .dot-warn { background: #ef8368; }
 .dot-ok { background: #5fa87c; }
 
+/* 直接进背诵模式：复习池就是「不记得」里的词 */
+.shelf-review {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 14rpx;
+  padding: 8rpx 24rpx;
+  border-radius: 999rpx;
+  background: rgba(116, 72, 40, 0.88);
+  color: #ffeec4;
+  font-size: 21rpx;
+  font-weight: 700;
+}
+
 /* ---------- 添加 ---------- */
 .add-card {
   margin-top: var(--card-gap);
@@ -232,6 +245,21 @@
   color: var(--muted);
   font-size: 21rpx;
   line-height: 1.5;
+}
+
+/* 搜索框联想：词典里有、但还没收进生词本的词 */
+.search-suggest {
+  margin: 12rpx 0 0;
+}
+
+.suggest-add {
+  margin-left: auto;
+  padding: 2rpx 16rpx;
+  border-radius: 999rpx;
+  background: #f3e6c8;
+  color: #7a5a1e;
+  font-size: 20rpx;
+  flex-shrink: 0;
 }
 
 /* ---------- 生词本搜索：单词和中文释义都能搜 ---------- */
@@ -514,6 +542,17 @@
   color: #7a6a52;
   font-size: 23rpx;
   line-height: 1.6;
+}
+
+/* 词库没有现成搭配时，点一下让 AI 补全 */
+.wb-enrich {
+  display: inline-block;
+  margin-top: 4rpx;
+  padding: 8rpx 22rpx;
+  border: 2rpx dashed rgba(168, 134, 92, 0.5);
+  border-radius: 999rpx;
+  color: #8a6b40;
+  font-size: 21rpx;
 }
 
 /* 近义词：和搭配同一种小纸条，层级上更轻 */

@@ -94,8 +94,8 @@ Page({
           const understanding = item.understanding || ''
           const translation = item.translation || ''
           const examples = item.examples || []
-          // 复习页点过的三档自评存在本地，卡片上要能直接看到
-          const stateKey = review.stateOf(item.id, { logKey: GRAMMAR_LOG }) || 'new'
+          // 复习页点过的三档自评优先看本地，换机后用云端排期还原
+          const stateKey = review.stateOf(item.id, { logKey: GRAMMAR_LOG }, item) || 'new'
           return {
             id: item.id,
             key: key || '语法与句式',

@@ -244,18 +244,42 @@ function search(query, limit) {
   })
 }
 
-// 查单个词的音标与完整释义：点开派生 / 形近词的小面板时用，失败返回 null
+// 查单个词的音标与完整释义：点开派生 / 形近词的小面板时用。
+// 网络或云函数失败会 reject，调用方要能区分「查不到」和「没查成」
 function lookup(word) {
   const text = String(word || '').trim()
   if (!text) return Promise.resolve(null)
-  return callFunction('analyzeArticle', { action: 'lookup', word: text }).catch(() => null)
+  return callFunction('analyzeArticle', { action: 'lookup', word: text })
+}
+
+// 词库里没有现成搭配时，让大模型补 3 条固定搭配和 1 个例句；
+// 云端会按单词缓存，同一个词只会真的生成一次
+function enrich(word, meaning) {
+  const text = String(word || '').trim()
+  if (!text) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    wx.cloud.callFunction({
+      name: 'llm',
+      data: {
+        task: 'collocations',
+        word: text,
+        meaning: String(meaning || '').slice(0, 80)
+      },
+      success(res) {
+        const result = (res && res.result) || {}
+        resolve(result.code === 0 && result.data && result.data.content ? result.data.content : null)
+      },
+      fail() { resolve(null) }
+    })
+  })
 }
 
 // 批量查词：阅读页进页面时一次性预取正文词义，点词就不用再等云端。
 // 返回 { [word]: { word, phonetic, meanings } }，查不到的词直接不返回
 function lookupBatch(words) {
+  // 保留原文大小写：US 与 us 是两个词，统一小写会把 US 查成代词
   const list = (Array.isArray(words) ? words : [])
-    .map((word) => String(word || '').trim().toLowerCase())
+    .map((word) => String(word || '').trim().replace(/[’]/g, "'"))
     .filter(Boolean)
   const unique = Array.from(new Set(list)).slice(0, 300)
   if (!unique.length) return Promise.resolve({})
@@ -289,4 +313,4 @@ function recount(items) {
   }
 }
 
-module.exports = { list, counts, refreshMeanings, syncReview, addWord, addPhrase, markKnown, setState, removeWord, removeMany, suggest, search, lookup, lookupBatch, freqsOf, readWordbookSnapshot }
+module.exports = { list, counts, refreshMeanings, syncReview, addWord, addPhrase, markKnown, setState, removeWord, removeMany, suggest, search, lookup, lookupBatch, freqsOf, enrich, readWordbookSnapshot }

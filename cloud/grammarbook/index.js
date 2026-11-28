@@ -7,6 +7,14 @@ const db = cloud.database()
 const COLLECTION = 'grammarbooks'
 let ready = false
 
+// 和单词共用同一条 1 / 3 / 7 / 15 / 30 / 90 / 180 天曲线，进度跟着语法条目存云端
+const REVIEW_DAYS = [1, 3, 7, 15, 30, 90, 180]
+const DAY = 24 * 60 * 60 * 1000
+
+function clampStage(value) {
+  return Math.min(Math.max(Number(value) || 0, 0), REVIEW_DAYS.length - 1)
+}
+
 async function ensureCollection() {
   if (ready) return
   try {
@@ -81,7 +89,12 @@ function decorate(item) {
     chunks: Array.isArray(item.chunks) ? item.chunks : [],
     usageTip: item.usageTip || '',
     examples: Array.isArray(item.examples) ? item.examples : [],
-    createdAt: item.createdAt
+    createdAt: item.createdAt,
+    reviewStage: clampStage(item.reviewStage),
+    reviewBase: Number(item.reviewBase) || 0,
+    reviewDue: Number(item.reviewDue) || 0,
+    reviewStreak: Number(item.reviewStreak) || 0,
+    reviewAt: Number(item.reviewAt) || 0
   }
 }
 
@@ -140,12 +153,19 @@ async function add(openid, event) {
 }
 
 async function list(openid) {
-  const result = await db.collection(COLLECTION)
-    .where({ openid })
-    .orderBy('createdAt', 'desc')
-    .limit(500)
-    .get()
-  const items = (result.data || []).map(decorate)
+  // 收藏超过 500 张时分页取，避免第 501 张起静默消失
+  const items = []
+  for (let page = 0; page < 6; page += 1) {
+    const res = await db.collection(COLLECTION)
+      .where({ openid })
+      .orderBy('createdAt', 'desc')
+      .skip(page * 500)
+      .limit(500)
+      .get()
+    const batch = (res && res.data) || []
+    batch.forEach((item) => items.push(decorate(item)))
+    if (batch.length < 500) break
+  }
   return success({ items, counts: { total: items.length } })
 }
 
@@ -155,6 +175,47 @@ async function remove(openid, event) {
   const result = await db.collection(COLLECTION).where({ _id: id, openid }).remove()
   if (!result.stats || !result.stats.removed) return failure(404, '语法收藏不存在')
   return success({ removed: result.stats.removed })
+}
+
+// 把本地攒下的语法复习进度合并上云：云端更新过就以云端为准
+async function syncReview(openid, event) {
+  const log = event && event.log && typeof event.log === 'object' ? event.log : null
+  if (!log) return failure(400, '缺少复习记录')
+
+  const ids = Object.keys(log).slice(0, 300)
+  const chunks = []
+  for (let index = 0; index < ids.length; index += 10) {
+    chunks.push(ids.slice(index, index + 10))
+  }
+  let synced = 0
+
+  for (const chunk of chunks) {
+    await Promise.all(chunk.map(async (id) => {
+      const entry = log[id] || {}
+      const lastAt = Number(entry.lastAt) || 0
+      const stage = clampStage(entry.stage)
+      const base = Number(entry.base) || 0
+      const due = Number(entry.due) || (base ? base + REVIEW_DAYS[stage] * DAY : 0)
+      if (!lastAt || !due) return
+      const found = await db.collection(COLLECTION).where({ _id: id, openid }).limit(1).get()
+      const item = (found.data || [])[0]
+      if (!item) return
+      if ((Number(item.reviewAt) || 0) >= lastAt) return
+      await db.collection(COLLECTION).where({ _id: id, openid }).update({
+        data: {
+          reviewStage: stage,
+          reviewDue: due,
+          reviewStreak: Math.max(0, Number(entry.streak) || 0),
+          reviewAt: lastAt,
+          ...(base ? { reviewBase: base } : {}),
+          updatedAt: db.serverDate()
+        }
+      })
+      synced += 1
+    }))
+  }
+
+  return success({ synced })
 }
 
 exports.main = async (event = {}) => {
@@ -170,6 +231,8 @@ exports.main = async (event = {}) => {
         return await list(OPENID)
       case 'remove':
         return await remove(OPENID, event)
+      case 'syncReview':
+        return await syncReview(OPENID, event)
       default:
         return failure(400, '不支持的操作')
     }

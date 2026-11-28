@@ -105,7 +105,8 @@
     </view>
   </view>
 
-  <view wx:if="{{panel}}" class="panel-mask" catchtap="closePanel" catchtouchmove="noop">
+  <view wx:if="{{panel}}" class="panel-mask" catchtap="closePanel">
+    <view class="panel-mask-top" catchtouchmove="noop"></view>
     <view class="panel" catchtap="noop">
       <view class="panel-head">
         <view class="panel-head-copy">
@@ -119,8 +120,10 @@
         </view>
       </view>
 
+      <view class="panel-body">
       <block wx:if="{{panel.type === 'word'}}">
         <view wx:if="{{panel.loading}}" class="panel-hint">正在翻词典…</view>
+        <view wx:elif="{{panel.error}}" class="panel-hint">网络不太好，这个词没查出来。<text class="panel-retry" bindtap="retryPanel">重试</text></view>
         <view wx:elif="{{panel.empty}}" class="panel-hint">词库暂未收录，先结合上下文猜一猜。</view>
         <view wx:else class="meanings">
           <view class="meaning-row" wx:for="{{panel.meanings}}" wx:for-item="meaning" wx:key="definition">
@@ -207,6 +210,7 @@
           </view>
         </view>
       </block>
+      </view>
 
       <view wx:if="{{panel.type !== 'display'}}" class="panel-actions">
         <view class="panel-btn {{panel.added ? 'is-added' : ''}} {{panelSaving ? 'is-busy' : ''}}" bindtap="addPanel">{{panel.added ? '已加入本子' : (panelSaving ? '正在收…' : (panel.type === 'word' ? '加入生词本' : (panel.type === 'phrase' ? '加入词组本' : '加入语法本')))}}</view>

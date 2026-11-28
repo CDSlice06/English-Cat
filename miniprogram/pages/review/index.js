@@ -4,9 +4,9 @@ const review = require('../../services/review')
 const drawings = require('../../services/drawings')
 const sentences = require('../../services/sentences')
 
-// 语法卡的排期只存本地，和单词的 reviewLog 分开，互不覆盖
+// 语法卡的排期和单词分开存，但同样会同步到云端语法本
 const GRAMMAR_LOG = 'grammarReviewLog'
-const GRAMMAR_OPTIONS = { logKey: GRAMMAR_LOG, sync: false }
+const GRAMMAR_OPTIONS = { logKey: GRAMMAR_LOG, sync: 'grammar' }
 
 Page({
   data: {
@@ -47,8 +47,9 @@ Page({
     // 首页按「哪一类先有到期内容」带着 tab 进来
     const tab = options && options.tab
     if (tab === 'word' || tab === 'phrase' || tab === 'grammar') this.setData({ tab })
-    // 先把本地攒的复习进度补推上云，再拉词库
+    // 先把本地攒的复习进度补推上云，再拉词库；语法用独立队列
     review.syncOnce()
+    review.syncOnce(GRAMMAR_OPTIONS)
     this.load()
   },
 

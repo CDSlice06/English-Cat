@@ -75,9 +75,16 @@ function sanitizeText(value, maxLength) {
 // 单词仍只收纯英文，避免把句子或符号塞进词库
 function normalizeWord(raw, entryType) {
   const phrase = entryType === 'phrase'
-  const word = String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ')
-  if (!word) return { message: phrase ? '请输入一个词组' : '请输入一个单词' }
-  if (word.length > 40) return { message: phrase ? '词组太长了' : '单词太长了' }
+  const text = String(raw || '').trim().replace(/\s+/g, ' ')
+  if (!text) return { message: phrase ? '请输入一个词组' : '请输入一个单词' }
+  if (text.length > 40) return { message: phrase ? '词组太长了' : '单词太长了' }
+  // 全大写缩写保留原大小写：US 是美国，落成小写就成了代词 us；
+  // U.S. / U.K. 这类带点缩写统一去掉点号存成 US / UK
+  if (!phrase && (/^(?:[A-Z]\.){2,}[A-Za-z]?\.?$/.test(text) || /^[A-Z][A-Z0-9]{1,9}$/.test(text))) {
+    const compact = text.replace(/\./g, '')
+    if (/^[A-Z][A-Z0-9]*$/.test(compact)) return { word: compact }
+  }
+  const word = text.toLowerCase()
   const pattern = phrase ? /^[a-z][a-z' .\u2026-]*$/ : /^[a-z][a-z' -]*$/
   if (!pattern.test(word)) return { message: phrase ? '只支持英文词组' : '只支持英文单词' }
   return { word }
@@ -118,8 +125,9 @@ async function lookUp(word) {
 // 批量取最新音标与释义：词库升级后覆盖生词本中的旧快照，
 // 用户不需要把词删掉再加一遍
 async function lookUpBatch(words) {
+  // 保留原文大小写：US 与美国缩写不能被统一小写查成代词 us
   const list = Array.from(new Set((Array.isArray(words) ? words : [])
-    .map((word) => String(word || '').trim().toLowerCase())
+    .map((word) => String(word || '').trim().replace(/[’]/g, "'"))
     .filter(Boolean))).slice(0, 500)
   if (!list.length) return {}
   try {
@@ -156,46 +164,53 @@ function decorate(item) {
   }
 }
 
+// 单次查询上限 500 条：超过就分页取，避免第 501 条起既不显示也不计数。
+// 3000 条足够覆盖正常使用量，再多就返回 truncated 让页面提示「仅显示最近」
+const PAGE_SIZE = 500
+const MAX_PAGES = 6
+
+async function fetchAll(openid, fields) {
+  const items = []
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    let query = db.collection(COLLECTION).where({ openid }).orderBy('createdAt', 'desc')
+    if (fields) query = query.field(fields)
+    const res = await query.skip(page * PAGE_SIZE).limit(PAGE_SIZE).get()
+    const batch = (res && res.data) || []
+    items.push(...batch)
+    if (batch.length < PAGE_SIZE) return { items, truncated: false }
+  }
+  return { items, truncated: true }
+}
+
 async function list(openid, event) {
-  const result = await db.collection(COLLECTION)
-    .where({ openid })
-    .orderBy('createdAt', 'desc')
-    .limit(500)
-    .get()
-  const allItems = (result.data || []).map(decorate)
+  const { items: allItems, truncated } = await fetchAll(openid)
+  const decorated = allItems.map(decorate)
   // 释义刷新要批量查词库再回写，很容易把 list 拖过函数超时，
   // 拆到单独的 refresh 动作里，页面打开时只读不算
-  if (event && event.refreshMeanings === true) await refreshMeanings(openid, allItems)
-  const items = allItems.filter((item) => item.entryType === 'word')
-  const phraseItems = allItems.filter((item) => item.entryType === 'phrase')
+  if (event && event.refreshMeanings === true) await refreshMeanings(openid, decorated)
+  const items = decorated.filter((item) => item.entryType === 'word')
+  const phraseItems = decorated.filter((item) => item.entryType === 'phrase')
   return success({
     items,
     counts: recount(items),
     phraseItems,
-    phraseCounts: recount(phraseItems)
+    phraseCounts: recount(phraseItems),
+    truncated
   })
 }
 
-// 只要统计数字：个人中心用，不必把 500 条词条和释义整包传回去
+// 只要统计数字：个人中心用，不必把 3000 条词条和释义整包传回去
 async function counts(openid) {
-  const result = await db.collection(COLLECTION)
-    .where({ openid })
-    .field({ entryType: true, state: true })
-    .limit(500)
-    .get()
-  const all = result.data || []
-  const items = all.filter((item) => (item.entryType || 'word') === 'word')
-  const phraseItems = all.filter((item) => item.entryType === 'phrase')
+  const { items: all } = await fetchAll(openid, { entryType: true, state: true, meanings: true })
+  const items = all.filter((item) => getEntryType(item) === 'word')
+  const phraseItems = all.filter((item) => getEntryType(item) === 'phrase')
   return success({ counts: recount(items), phraseCounts: recount(phraseItems) })
 }
 
 // 单独刷新释义与音标：生词本页面先渲染，再在后台补一次
 async function refresh(openid) {
-  const result = await db.collection(COLLECTION)
-    .where({ openid })
-    .limit(500)
-    .get()
-  const items = (result.data || []).map(decorate)
+  const { items: all } = await fetchAll(openid)
+  const items = all.map(decorate)
   await refreshMeanings(openid, items)
   return success({ refreshed: items.length })
 }
@@ -208,14 +223,16 @@ async function refreshMeanings(openid, items) {
   const updates = []
   items.forEach((item) => {
     if (item.entryType !== 'word') return
-    const hit = map[String(item.word || '').toLowerCase()]
+    const word = String(item.word || '').trim()
+    const hit = map[word] || map[word.toLowerCase()]
     if (!hit) return
     const meanings = sanitizeMeanings(hit.meanings)
     const phonetic = String(hit.phonetic || '').trim().slice(0, 40)
-    const canonical = String(hit.word || '').trim().toLowerCase()
+    const canon = normalizeWord(hit.word, 'word')
+    const canonical = canon.word || word.toLowerCase()
     // 早期收进生词本的屈折形式（boundaries / corporations）在原形条目下重建，
-    // 用户看到的词形统一是词库原形
-    if (canonical && canonical !== String(item.word || '').toLowerCase()) {
+    // 用户看到的词形统一是词库原形；US 这类缩写保留大写
+    if (canonical && canonical !== word) {
       updates.push(() => migrateEntry(openid, item, canonical, meanings, phonetic))
       return
     }
@@ -305,7 +322,10 @@ async function add(openid, event) {
     // 复数 / 变形（boundaries）也统一存成原形
     const entry = await lookUp(word)
     if (entry) {
-      if (entry.word) word = String(entry.word).trim().toLowerCase() || word
+      if (entry.word) {
+        const canon = normalizeWord(entry.word, 'word')
+        if (canon.word) word = canon.word
+      }
       const dictMeanings = sanitizeMeanings(entry.meanings)
       if (dictMeanings.length) meanings = dictMeanings
       if (entry.phonetic) phonetic = sanitizeText(entry.phonetic, 40)

@@ -171,6 +171,11 @@
       <cat-image name="sleepy-nap" size="medium" />
       <text>猫正在翻你的书架…</text>
     </view>
+    <view wx:elif="{{mineError}}" class="lib-empty">
+      <cat-image name="not-found" size="medium" />
+      <text>{{mineError}}</text>
+      <view class="lib-empty-btn" bind:tap="loadMine">重新加载</view>
+    </view>
     <view wx:else class="lib-empty">
       <cat-image name="not-found" size="medium" />
       <text>这个级别还没有导入的文章。粘贴一段英文原文，就会出现在这里。</text>

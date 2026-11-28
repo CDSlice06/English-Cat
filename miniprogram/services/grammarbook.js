@@ -68,4 +68,8 @@ function removePoint(id) {
   })
 }
 
-module.exports = { list, addPoint, removePoint, readGrammarSnapshot }
+function syncReview(log) {
+  return callFunction({ action: 'syncReview', log })
+}
+
+module.exports = { list, addPoint, removePoint, syncReview, readGrammarSnapshot }

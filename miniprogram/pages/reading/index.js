@@ -538,13 +538,14 @@ Page({
       })
 
       const tokens = []
-      const reg = /([A-Za-z][A-Za-z'’-]*)|([^A-Za-z]+)/g
+      // 第一支收 U.S. / U.K. / e.g. / Ph.D. 这类带点缩写，否则会被拆成单个字母
+      const reg = /((?:\b[A-Za-z]{1,3}\.){2,}[A-Za-z]{0,3}\.?)|([A-Za-z][A-Za-z'’-]*)|([^A-Za-z]+)/g
       let match = reg.exec(block)
       while (match) {
         const value = match[0]
         const start = match.index
         const end = start + value.length
-        const isWord = !!match[1]
+        const isWord = !!(match[1] || match[2])
         let badge = ''
         let inGrammar = false
         for (let i = start; i < end; i += 1) {
@@ -609,11 +610,15 @@ Page({
     const seen = new Set()
     const batch = []
     splitParagraphs(this.article.ocrText || '').forEach((block) => {
-      ;(block.match(/[A-Za-z][A-Za-z'’-]*/g) || []).forEach((raw) => {
-        const key = normalizeWord(raw)
-        if (!key || seen.has(key) || this.vocabMap[key] || base[key]) return
-        seen.add(key)
-        if (batch.length < DICT_PREFETCH_LIMIT) batch.push(key)
+      ;(block.match(/(?:\b[A-Za-z]{1,3}\.){2,}[A-Za-z]{0,3}\.?|[A-Za-z][A-Za-z'’-]*/g) || []).forEach((raw) => {
+        // 保留原文写法：US 和 us 是两个词，提前小写会让 US 永远查成代词
+        const surface = String(raw || '').trim().replace(/[’]/g, "'")
+        if (!surface || seen.has(surface) || base[surface]) return
+        const key = normalizeWord(surface)
+        // 只有全小写词才看小写缓存；大小写变体（US / U.S. / Google）必须单独查
+        if (surface === key && (this.vocabMap[key] || base[key])) return
+        seen.add(surface)
+        if (batch.length < DICT_PREFETCH_LIMIT) batch.push(surface)
       })
     })
     if (!batch.length) return
@@ -906,11 +911,17 @@ Page({
   },
 
   openWord(surface, phraseId) {
-    const key = normalizeWord(surface)
-    const item = this.vocabMap[key] || (this.dictMap || {})[key] || null
+    const exact = String(surface || '').trim().replace(/[’]/g, "'")
+    const key = normalizeWord(exact)
+    const dictMap = this.dictMap || {}
+    // 全大写标题词（TEACHERS）先按原样查，查不到再退回小写词表；
+    // 只有 US / U.S. / GDP / WHO 这类短缩写不能小写化（us 是代词）
+    const dotted = /^(?:[A-Z]\.){2,}[A-Za-z]?\.?$/.test(exact)
+    const abbr = dotted || (/^[A-Z][A-Z0-9]{1,9}$/.test(exact) && exact.length <= 3)
+    let item = dictMap[exact] || dictMap[exact.replace(/\./g, '')] || null
+    if (!item && !abbr) item = this.vocabMap[key] || dictMap[key] || null
     const related = phraseId ? this.phraseById[phraseId] : null
     this.lookupSeq += 1
-    const seq = this.lookupSeq
     const panel = {
       type: 'word',
       title: item ? item.word : String(surface || '').replace(/[’']s$/i, ''),
@@ -922,6 +933,7 @@ Page({
         .filter(Boolean),
       loading: !item,
       empty: false,
+      error: false,
       phrase: related ? {
         phrase: related.phrase || '',
         meaning: related.meaning || '',
@@ -933,23 +945,45 @@ Page({
     }
     this.setData({ panel, panelSaving: false })
     if (item) return
-    wordbook.lookup(surface).then((entry) => {
+    this.fetchPanel(surface, panel.title)
+  },
+
+  // 云端查词：断网/超时和「词库没收录」分开提示，否则网络一抖用户会以为没这个词
+  fetchPanel(surface, fallbackTitle) {
+    const word = String(surface || '').trim()
+    if (!word) return
+    this.panelSurface = word
+    this.lookupSeq += 1
+    const seq = this.lookupSeq
+    this.patchPanel({ loading: true, empty: false, error: false })
+    wordbook.lookup(word).then((entry) => {
       if (seq !== this.lookupSeq || !this.data.panel) return
       if (!entry) {
-        this.patchPanel({ loading: false, empty: true, meanings: [] })
+        this.patchPanel({ loading: false, empty: true, error: false, meanings: [] })
         return
       }
       this.patchPanel({
         loading: false,
         empty: false,
-        title: entry.word || panel.title,
+        error: false,
+        title: entry.word || fallbackTitle,
         phonetic: entry.phonetic || '',
         meanings: Array.isArray(entry.meanings) ? entry.meanings.slice(0, 5) : [],
         synonyms: (Array.isArray(entry.synonyms) ? entry.synonyms : [])
           .map((syn) => (typeof syn === 'string' ? syn : (syn && syn.w)))
           .filter(Boolean)
       })
+    }).catch(() => {
+      if (seq !== this.lookupSeq || !this.data.panel) return
+      this.patchPanel({ loading: false, empty: false, error: true })
     })
+  },
+
+  retryPanel() {
+    const surface = this.panelSurface
+    if (!surface) return
+    const title = this.data.panel && this.data.panel.title
+    this.fetchPanel(surface, title)
   },
 
   // 点词卡上的近义词：直接换成那个词的词卡

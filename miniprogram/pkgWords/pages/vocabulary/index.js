@@ -244,9 +244,9 @@ Page({
           // 词根拆解与易混辨析：同样来自云端补查，词库没有收录时为空
           root: held.root || null,
           confusables: Array.isArray(held.confusables) ? held.confusables.slice(0, 4) : [],
-          // 用法、近义词：本地数据，展开就能看
-          patterns: wordPatterns.patternsOf(word.word),
-          patternExample: wordPatterns.exampleOf(word.word),
+          // 用法、近义词：云端语料搭配优先，本地手写句型兜底
+          patterns: (Array.isArray(held.patterns) && held.patterns.length) ? held.patterns : wordPatterns.patternsOf(word.word),
+          patternExample: held.patternExample || wordPatterns.exampleOf(word.word),
           synonyms: extra.synonyms,
           // 左滑位移（px）：0 表示收起，负值是露出的操作区宽度
           offset: 0
@@ -360,9 +360,12 @@ Page({
               family: Array.isArray(hit.family) ? hit.family : [],
               similar: Array.isArray(hit.similar) ? hit.similar : [],
               root: hit.root || null,
-              confusables: Array.isArray(hit.confusables) ? hit.confusables : []
+              confusables: Array.isArray(hit.confusables) ? hit.confusables : [],
+              // 云端语料搭配：词卡展开时的固定搭配和例句
+              patterns: Array.isArray(hit.patterns) ? hit.patterns : [],
+              patternExample: hit.patternExample || ''
             }
-          : { freq4: 0, freq6: 0, family: [], similar: [], root: null, confusables: [] }
+          : { freq4: 0, freq6: 0, family: [], similar: [], root: null, confusables: [], patterns: [], patternExample: '' }
       })
       this.applyStudy({ article: this.data.article, unit: this.data.unit })
     })
@@ -493,6 +496,7 @@ Page({
     const id = event.currentTarget.dataset.id
     const masteredWords = (this.data.unit.masteredWords || []).slice()
     const index = masteredWords.indexOf(id)
+    const marking = index < 0
     if (index >= 0) masteredWords.splice(index, 1)
     else masteredWords.push(id)
 
@@ -502,6 +506,16 @@ Page({
         saveResume(1, id)
         this.applyStudy(study)
         this.setData({ saving: false })
+        if (!marking) return
+        // 新词标记掌握后自动收进生词本，第二天进入复习队列
+        const word = (this.data.words || []).find((item) => item.id === id)
+        if (!word || word.known) return
+        this.collectWord(word).then((data) => {
+          if (!data) return
+          wx.showToast({ title: data.existed ? '已掌握' : '已掌握，明天进入复习', icon: 'none' })
+        }).catch(() => {
+          wx.showToast({ title: '已掌握，但加入复习失败', icon: 'none' })
+        })
       })
       .catch((error) => {
         this.setData({ saving: false })
@@ -509,26 +523,34 @@ Page({
       })
   },
 
+  // 收藏和「标记掌握」共用：串行入本，避免连续标记时缓存互相覆盖
+  collectWord(word) {
+    if (!word) return Promise.resolve(null)
+    const task = () => {
+      if (word.inBook || (this.bookWords && this.bookWords.has(word.word))) return Promise.resolve(null)
+      return wordbook.addWord({
+        word: word.word,
+        phonetic: word.phonetic,
+        meanings: word.meanings,
+        source: 'article',
+        articleId: this.data.article ? this.data.article._id : ''
+      }).then((data) => {
+        if (this.bookWords) this.bookWords.add(word.word)
+        this.applyStudy({ article: this.data.article, unit: this.data.unit })
+        return data
+      })
+    }
+    this.bookQueue = (this.bookQueue || Promise.resolve()).then(task, task)
+    return this.bookQueue
+  },
+
   addToBook(event) {
     const id = event.currentTarget.dataset.id
     const word = (this.data.words || []).find((item) => item.id === id)
-    if (!word || word.inBook) return
-    if (this.addingBook) return
-    this.addingBook = true
-
-    wordbook.addWord({
-      word: word.word,
-      phonetic: word.phonetic,
-      meanings: word.meanings,
-      source: 'article',
-      articleId: this.data.article ? this.data.article._id : ''
-    }).then((data) => {
-      this.addingBook = false
-      if (this.bookWords) this.bookWords.add(word.word)
-      this.applyStudy({ article: this.data.article, unit: this.data.unit })
+    this.collectWord(word).then((data) => {
+      if (!data) return
       wx.showToast({ title: data.existed ? '这个词已在生词本' : '已加入生词本', icon: data.existed ? 'none' : 'success' })
     }).catch((error) => {
-      this.addingBook = false
       wx.showToast({ title: error.message || '加入失败，请重试', icon: 'none' })
     })
   },

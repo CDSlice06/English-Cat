@@ -8,8 +8,8 @@ const { playTapSound } = require('../../utils/sound')
 
 const EMPTY_COUNTS = { total: 0, known: 0, unknown: 0 }
 const EMPTY_OVERVIEW = { articleTotal: 0, masteredArticles: 0, passedDrills: 0, drillTotal: 0 }
-// 语法卡的排期只存本地，和单词的复习日志分开
-const GRAMMAR_OPTIONS = { logKey: 'grammarReviewLog', sync: false }
+// 语法卡的排期和单词分开存日志，但同样同步云端
+const GRAMMAR_OPTIONS = { logKey: 'grammarReviewLog', sync: 'grammar' }
 
 // 汇总数字单独存一份：进页面先用上次的结果渲染，30 秒内不重复请求
 const OVERVIEW_KEY = 'profileOverview'

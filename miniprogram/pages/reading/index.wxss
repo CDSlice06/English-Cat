@@ -557,8 +557,15 @@
   left: 0;
   z-index: 100;
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
+  justify-content: flex-end;
   background: rgba(36, 31, 24, 0.4);
+}
+
+/* 面板上方的遮罩区单独接住滑动，页面不会被带着滚 */
+.panel-mask-top {
+  flex: 1;
+  width: 100%;
 }
 
 .panel {
@@ -569,6 +576,7 @@
   background: var(--paper);
   box-sizing: border-box;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   animation: panel-rise 0.24s ease both;
 }
 
@@ -634,6 +642,12 @@
   color: var(--faint);
   font-size: 24rpx;
   line-height: 1.7;
+}
+
+.panel-retry {
+  margin-left: 12rpx;
+  color: #a86a11;
+  text-decoration: underline;
 }
 
 .meanings {

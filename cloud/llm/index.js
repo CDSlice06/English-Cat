@@ -45,6 +45,8 @@ const TASKS = {
   headline: { maxTokens: 400, timeout: 12000, temperature: 0.3 },
   // 背诵环节的例句：一批最多 10 个词，每句十几个词，输出量中等
   sentences: { maxTokens: 1600, timeout: 28000, temperature: 0.7 },
+  // 单词固定搭配：3 条搭配 + 1 个例句，输出很短
+  collocations: { maxTokens: 800, timeout: 20000, temperature: 0.3 },
   // 写译整段点评：信息点多、答案长，等模型的时间比单句判题宽一些
   writing: { maxTokens: 1600, timeout: 16000, temperature: 0.1 },
   article: { maxTokens: 2000, timeout: 48000, temperature: 0.8 }
@@ -447,9 +449,31 @@ function compose(task, event) {
   if (task === 'translate') return composeTranslate(event)
   if (task === 'headline') return composeHeadline(event)
   if (task === 'sentences') return composeSentences(event)
+  if (task === 'collocations') return composeCollocations(event)
   if (task === 'judge') return composeJudge(event)
   if (task === 'writing') return composeWritingJudge(event)
   return composeArticle(event)
+}
+
+// 单词固定搭配：只给最常用的 3 条，外加一个短例句，避免模型自由发挥
+function composeCollocations(event) {
+  const word = String((event && event.word) || '').trim()
+  const meaning = String((event && event.meaning) || '').trim().slice(0, 80)
+  if (!/^[A-Za-z][A-Za-z' -]*$/.test(word)) return { ok: false, message: 'word 不合法' }
+  const messages = [
+    { role: 'system', content: `${JSON_SYSTEM}\n只输出下面这种结构的 JSON，不要多写任何字段。` },
+    {
+      role: 'user',
+      content: [
+        `单词：${word}`,
+        meaning ? `中文释义：${meaning}` : '',
+        '请给出这个词在四六级 / 考研阅读中最常用的 3 条固定搭配或句型，每条配简短中文释义；',
+        '再给 1 个不超过 18 个词的英文例句和对应的中文翻译。',
+        '只输出 JSON：{"collocations":[{"pattern":"...","gloss":"..."}],"example":"...","exampleZh":"..."}'
+      ].filter(Boolean).join('\n')
+    }
+  ]
+  return { ok: true, messages }
 }
 
 function parseJSON(raw) {
@@ -642,8 +666,10 @@ async function requestModel(task, messages, config, apiKey) {
 
 // 例句共享缓存：一个词全平台只让模型写一次
 const SENTENCE_COLLECTION = 'sentences'
+const COLLOCATION_COLLECTION = 'word_collocations'
 let database = null
 let collectionReady = false
+let collocationReady = false
 
 function getDatabase() {
   if (!database) database = cloud.database()
@@ -699,6 +725,94 @@ async function writeSentenceCache(rows) {
       .catch(() => db.collection(SENTENCE_COLLECTION).doc(word).update({ data }).catch(() => null))
   }))
   console.log('[llm] sentence cache saved', { added: results.filter(Boolean).length, total: rows.length })
+}
+
+// 固定搭配也做全平台共享缓存：同一个词只让模型生成一次
+async function ensureCollocationCollection() {
+  if (collocationReady) return
+  collocationReady = true
+  try {
+    await getDatabase().createCollection(COLLOCATION_COLLECTION)
+    console.log('[llm] collocation collection created')
+  } catch (error) {}
+}
+
+async function readCollocationCache(word) {
+  try {
+    await ensureCollocationCollection()
+    const res = await getDatabase().collection(COLLOCATION_COLLECTION).doc(word).get()
+    return res.data || null
+  } catch (error) {
+    return null
+  }
+}
+
+async function writeCollocationCache(word, payload) {
+  try {
+    await ensureCollocationCollection()
+    const db = getDatabase()
+    const data = {
+      word,
+      collocations: payload.collocations,
+      example: payload.example,
+      exampleZh: payload.exampleZh,
+      createdAt: Date.now()
+    }
+    await db.collection(COLLOCATION_COLLECTION).add({ data: Object.assign({ _id: word }, data) })
+      .catch(() => db.collection(COLLOCATION_COLLECTION).doc(word).update({ data }).catch(() => null))
+  } catch (error) {
+    console.log('[llm] collocation cache write failed', { message: error && error.message })
+  }
+}
+
+// 单词固定搭配任务：先查共享缓存，命中直接返回；没命中才调模型并写回缓存
+async function collocationsTask(event, apiKey) {
+  const word = String((event && event.word) || '').trim().toLowerCase()
+  if (!/^[a-z][a-z' -]{1,30}$/.test(word)) return failure(400, 'word 不合法')
+
+  const cached = await readCollocationCache(word)
+  if (cached && Array.isArray(cached.collocations) && cached.collocations.length) {
+    return success({
+      content: {
+        collocations: cached.collocations,
+        example: cached.example || '',
+        exampleZh: cached.exampleZh || ''
+      },
+      usage: null,
+      model: 'cache',
+      ms: 0,
+      cached: true
+    })
+  }
+
+  const composed = composeCollocations(event)
+  if (!composed.ok) return failure(400, composed.message)
+  const result = await requestModel('collocations', composed.messages, TASKS.collocations, apiKey)
+  if (result.code !== 0 || !result.data) return result
+
+  const content = result.data.content || {}
+  const collocations = (Array.isArray(content.collocations) ? content.collocations : [])
+    .map((row) => ({
+      pattern: String((row && row.pattern) || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      gloss: String((row && row.gloss) || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+    }))
+    .filter((row) => row.pattern && row.gloss && /[\u4e00-\u9fff]/.test(row.gloss))
+    .slice(0, 4)
+  if (!collocations.length) return failure(502, 'AI 没有生成有效搭配')
+
+  const payload = {
+    collocations,
+    example: String(content.example || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+    exampleZh: String(content.exampleZh || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  }
+  await writeCollocationCache(word, payload)
+  return success({
+    content: payload,
+    usage: result.data.usage || null,
+    model: result.data.model || '',
+    ms: result.data.ms || 0,
+    cached: false
+  })
 }
 
 // 背诵例句任务：先查共享缓存，缺的才让模型写，写完存回数据库
@@ -783,6 +897,7 @@ exports.main = async (event = {}) => {
 
   // 例句先查全平台共享缓存，命中就完全不调模型
   if (task === 'sentences') return sentencesTask(event, apiKey)
+  if (task === 'collocations') return collocationsTask(event, apiKey)
 
   const composed = compose(task, event)
   if (!composed.ok) return failure(400, composed.message)
