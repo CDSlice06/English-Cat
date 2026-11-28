@@ -166,12 +166,31 @@ function cleanPhonetic(text) {
 // 变形词标记：这类条目是别的词的屈折形式，交给词形还原处理
 const INFLECTION = /的(复数|过去式|过去分词|现在分词|第三人称单数|比较级|最高级)|(复数|过去式|过去分词|现在分词|第三人称单数|比较级|最高级)形式|名词复数|动词第三人称单数|的变形/
 
+// ECDICT 的 definition 列带 WordNet 词性（n. / v. / a. / s. / r.），
+// 释义没写词性时用它做优先依据，比按词尾猜可靠
+const DEF_POS = { n: 'n.', v: 'v.', a: 'adj.', s: 'adj.', r: 'adv.' }
+
+function definitionPos(definition) {
+  const set = new Set()
+  String(definition || '').split(/\\n|\n/).forEach((line) => {
+    const match = line.trim().match(/^([a-z])\.\s+/)
+    if (match && DEF_POS[match[1]]) set.add(DEF_POS[match[1]])
+  })
+  return set
+}
+
 // ECDICT 的专业释义常常不写词性（[医] 回春, 返老还童），按词尾和释义猜一个。
 // bracketed 表示这条来自 [医]/[化]/[机] 这类专业标记、整行没有词性，
 // 这种术语绝大多数是名词，不能因为词尾是 -ing / -ed 就当成形容词
-function guessPos(word, def, bracketed) {
+function guessPos(word, def, bracketed, defPos) {
+  // -ly 副词：WordNet 词性只标了副词时直接采用，不能因为释义写「动态的」就收成形容词
+  if (/ly$/.test(word) && defPos && defPos.size === 1 && defPos.has('adv.')) return 'adv.'
   if (/的$/.test(def)) return 'adj.'
   if (/^(使|把|对|进行|做)/.test(def)) return 'v.'
+  // 释义以「…地 / …上 / …然」结尾的是副词
+  if (/ly$/.test(word) && /(地|然|上)$/.test(def)) return 'adv.'
+  // 有唯一 WordNet 词性时以它为准
+  if (defPos && defPos.size === 1) return Array.from(defPos)[0]
   if (bracketed) return 'n.'
   if (/(tion|sion|ment|ness|ity|ism|ship|ance|ence|hood|dom|ure)$/.test(word)) return 'n.'
   if (/(ic|ical|al|ous|ive|able|ible|less|ful|ish|ary|ent|ant)$/.test(word)) return 'adj.'
@@ -180,7 +199,7 @@ function guessPos(word, def, bracketed) {
 
 // 同词性多条释义合并成一行，保持和现有词库一致的「；」分隔
 // allowBracket：允许 [医]/[化]/[计] 这类专业释义，去掉方括号标记后保留中文
-function parseMeanings(translation, allowBracket, word) {
+function parseMeanings(translation, allowBracket, word, defPos) {
   const lines = String(translation || '').split(/\\n|\n/)
   const byPos = new Map()
   let inflected = false
@@ -207,7 +226,7 @@ function parseMeanings(translation, allowBracket, word) {
       const def = cleanDef(line)
       if (!def || !/[\u4e00-\u9fa5]/.test(def)) return
       if (!bracketed && !/^[\u4e00-\u9fa5]/.test(def)) return
-      const pos = guessPos(word, def, bracketed)
+      const pos = guessPos(word, def, bracketed, defPos)
       const list = byPos.get(pos) || []
       if (!list.some((item) => item.indexOf(def) >= 0 || def.indexOf(item) >= 0)) list.push(def)
       byPos.set(pos, list)
@@ -354,8 +373,9 @@ const MODERN_WORDS = {
       || /^pl\.\s+of\b/i.test(definition)
     if (isInflection) { skippedInflected += 1; continue }
 
-    const normal = parseMeanings(translation, false, word)
-    const parsed = normal.meanings.length ? normal : parseMeanings(translation, true, word)
+    const defPos = definitionPos(definition)
+    const normal = parseMeanings(translation, false, word, defPos)
+    const parsed = normal.meanings.length ? normal : parseMeanings(translation, true, word, defPos)
     const { meanings } = parsed
     const bracketOnly = !normal.meanings.length && meanings.length > 0
     // 释义为空才是无效词条；molten / given 这类既有独立义项、又标了「X 的过去分词」的

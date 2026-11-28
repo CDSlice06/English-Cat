@@ -1,0 +1,21 @@
+{
+  "gear": [
+    {
+      "check": "wn-pos-missing",
+      "pos": "adj.",
+      "reason": "英式口语形容词，意为「好极了」，释义「好极了」不是「…的」口径但确实成立"
+    }
+  ],
+  "redesign": [
+    {
+      "check": "cross-pos-dup",
+      "reason": "动词/名词同义「重新设计」，属于正常的名词化用法"
+    }
+  ],
+  "guesstimate": [
+    {
+      "check": "cross-pos-dup",
+      "reason": "名词/动词同义「粗略估计」，属于正常的名词化用法"
+    }
+  ]
+}
