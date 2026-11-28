@@ -20,6 +20,8 @@ Module._load = function (request, parent, isMain) {
 
 const study = require(path.join(ROOT, 'cloud/study/index.js'))
 const analyze = require(path.join(ROOT, 'cloud/analyzeArticle/index.js'))
+const wordbook = require(path.join(ROOT, 'cloud/wordbook/index.js'))
+const grammarbook = require(path.join(ROOT, 'cloud/grammarbook/index.js'))
 
 const TEXT = `In an age of constant digital interruptions, many learners approach reading as a race rather than a reflective process. However, cognitive researchers argue that deep reading, which requires sustained attention, plays a significant role in how we address complex issues.
 
@@ -328,6 +330,17 @@ async function main() {
     getWindowInfo() { return { windowWidth: 375 } },
     pageScrollTo() {},
     setNavigationBarTitle() {},
+    // 阅读页的滚动高度测量：测试环境没有真实布局，返回空高度即可
+    createSelectorQuery() {
+      const query = {
+        select() { return query },
+        selectViewport() { return query },
+        boundingClientRect() { return query },
+        height() { return query },
+        exec(callback) { if (callback) callback([{ height: 0 }, 0]) }
+      }
+      return query
+    },
     // 页面里的点击音效与单词朗读：测试环境没有音频，用空播放器并记录播放次数
     audioPlays: 0,
     createInnerAudioContext() {
@@ -1078,6 +1091,279 @@ async function main() {
   readingPage.openGrammar({ currentTarget: { dataset: { gid: 'g1' } } })
   check('长难句面板带分块拆解', readingPage.data.panel.chunks.length === 4
     && readingPage.data.panel.chunks[1].zh === '这个小机器人', JSON.stringify(readingPage.data.panel.chunks))
+
+  section('[18] 生词本：缩写大小写 / 分页 / 释义刷新')
+  const DAY_MS = 24 * 60 * 60 * 1000
+  const TZ_MS = 8 * 60 * 60 * 1000
+  const todayStart = Math.floor((Date.now() + TZ_MS) / DAY_MS) * DAY_MS - TZ_MS
+  const addWord = (payload) => wordbook.main(Object.assign({ action: 'add' }, payload))
+
+  const usRes = await addWord({ word: 'US', meanings: [{ pos: 'n.', definition: '美国' }] })
+  check('US 保留大写', usRes.code === 0 && usRes.data.item.word === 'US', usRes.data)
+  const usDotRes = await addWord({ word: 'U.S.' })
+  check('U.S. 归一为 US 且识别重复', usDotRes.code === 0 && usDotRes.data.item.word === 'US'
+    && usDotRes.data.existed === true, usDotRes.data)
+  const usLowerRes = await addWord({ word: 'us', meanings: [{ pos: 'pron.', definition: '我们（宾格）' }] })
+  check('小写 us 单独成条', usLowerRes.code === 0 && usLowerRes.data.item.word === 'us'
+    && usLowerRes.data.existed === false)
+  check('US 与 us 不互相覆盖', usLowerRes.data.item.id !== usRes.data.item.id)
+  const ukRes = await addWord({ word: 'UK' })
+  check('UK 保留大写', ukRes.code === 0 && ukRes.data.item.word === 'UK')
+  const phraseRes = await addWord({
+    word: 'so … that',
+    entryType: 'phrase',
+    meanings: [{ pos: 'phr.', definition: '如此……以至于' }]
+  })
+  check('省略号词组可收藏', phraseRes.code === 0 && phraseRes.data.item.entryType === 'phrase',
+    phraseRes.message)
+  const badWordRes = await addWord({ word: 'hello!' })
+  check('非法单词被拒绝', badWordRes.code === 400, badWordRes.message)
+
+  function seedWordbook(count) {
+    const list = []
+    for (let i = 0; i < count; i += 1) {
+      list.push({
+        _id: `wb_seed_${i}`,
+        openid: 'test-openid',
+        entryType: 'word',
+        word: `seed${i}`,
+        meanings: [{ pos: 'n.', definition: '测试' }],
+        state: i % 2 ? 'known' : 'unknown',
+        createdAt: i + 1,
+        reviewStage: 0,
+        reviewDue: 0,
+        reviewStreak: 0,
+        reviewAt: 0
+      })
+    }
+    stub.__state.wordbooks = list
+  }
+
+  seedWordbook(1200)
+  const page1200 = await wordbook.main({ action: 'list' })
+  check('生词本 1200 条全部返回', page1200.code === 0 && page1200.data.items.length === 1200,
+    page1200.data && page1200.data.items.length)
+  check('1200 条不标记截断', page1200.data.truncated === false)
+  seedWordbook(3001)
+  const page3001 = await wordbook.main({ action: 'list' })
+  check('超过 3000 条截断为 3000', page3001.data.items.length === 3000
+    && page3001.data.truncated === true, { n: page3001.data.items.length, t: page3001.data.truncated })
+  const countsRes = await wordbook.main({ action: 'counts' })
+  check('counts 与分页口径一致', countsRes.code === 0 && countsRes.data.counts.total === 3000,
+    countsRes.data && countsRes.data.counts)
+
+  stub.__state.wordbooks = [
+    {
+      _id: 'wb_a',
+      openid: 'test-openid',
+      entryType: 'word',
+      word: 'boundaries',
+      phonetic: '',
+      meanings: [{ pos: 'n.', definition: '旧释义' }],
+      state: 'known',
+      createdAt: 2,
+      reviewStage: 2,
+      reviewDue: 12345,
+      reviewStreak: 1,
+      reviewAt: 100
+    },
+    {
+      _id: 'wb_b',
+      openid: 'test-openid',
+      entryType: 'word',
+      word: 'quick',
+      phonetic: 'kwɪk',
+      meanings: [{ pos: 'adj.', definition: '快的' }],
+      state: 'unknown',
+      createdAt: 1,
+      reviewStage: 0,
+      reviewDue: 0,
+      reviewStreak: 0,
+      reviewAt: 0
+    }
+  ]
+  const originalCallFunction = stub.callFunction
+  stub.callFunction = async (options) => {
+    const data = (options && options.data) || {}
+    if (data.action === 'lookupBatch') {
+      return {
+        result: {
+          code: 0,
+          data: {
+            boundaries: { word: 'boundary', phonetic: 'ˈbaʊndəri', meanings: [{ pos: 'n.', definition: '边界, 界限' }] },
+            quick: { word: 'quick', phonetic: 'kwɪk', meanings: [{ pos: 'adj.', definition: '快的' }] }
+          }
+        }
+      }
+    }
+    return { result: { code: 503 } }
+  }
+  const refreshed = await wordbook.main({ action: 'refresh' })
+  const migrated = stub.__state.wordbooks.find((item) => item.word === 'boundary')
+  check('变形词刷新后迁到原形', refreshed.code === 0 && !!migrated,
+    stub.__state.wordbooks.map((item) => item.word))
+  check('原形条目带最新释义', !!migrated && migrated.meanings[0].definition === '边界, 界限',
+    migrated && migrated.meanings)
+  check('复习排期跟着迁移', !!migrated && migrated.reviewStage === 2 && migrated.reviewDue === 12345
+    && migrated.state === 'known')
+  check('旧变形条目已删除', !stub.__state.wordbooks.some((item) => item.word === 'boundaries'))
+  check('释义没变化的词条不重复写库', !stub.__writes().some((item) => item.id === 'wb_b'))
+  stub.callFunction = originalCallFunction
+
+  const gearRes = await addWord({ word: 'gear', meanings: [{ pos: 'n.', definition: '齿轮' }] })
+  const knownRes = await wordbook.main({ action: 'known', id: gearRes.data.item.id })
+  check('标掌握进入半年档', knownRes.code === 0 && knownRes.data.item.reviewStage === 6
+    && knownRes.data.item.state === 'known', knownRes.data)
+  check('半年后到期', Math.abs(knownRes.data.item.reviewDue - (todayStart + 180 * DAY_MS)) < 1000,
+    knownRes.data.item.reviewDue)
+
+  stub.__state.wordbooks = [{
+    _id: 'wb_s1',
+    openid: 'test-openid',
+    entryType: 'word',
+    word: 'sync',
+    meanings: [],
+    state: 'unknown',
+    createdAt: 1,
+    reviewStage: 0,
+    reviewDue: 0,
+    reviewStreak: 0,
+    reviewAt: 0
+  }]
+  const syncBase = 1700000000000
+  const syncRes = await wordbook.main({ action: 'syncReview', log: { wb_s1: { stage: 3, base: syncBase, lastAt: 111 } } })
+  const syncDoc = stub.__state.wordbooks.find((item) => item._id === 'wb_s1')
+  check('本地复习进度合并上云', syncRes.code === 0 && syncRes.data.synced === 1 && syncDoc.reviewStage === 3,
+    syncRes.data)
+  check('合并后的到期时间按曲线算', syncDoc.reviewDue === syncBase + 15 * DAY_MS, syncDoc.reviewDue)
+  const staleRes = await wordbook.main({ action: 'syncReview', log: { wb_s1: { stage: 0, base: syncBase, lastAt: 111 } } })
+  check('云端更新过的不被旧记录覆盖', staleRes.data.synced === 0 && syncDoc.reviewStage === 3)
+
+  section('[19] 语法本：收藏 / 复习曲线 / 云端合并')
+  stub.__state.articles.push({
+    _id: 'art-g',
+    openid: 'test-openid',
+    title: '语法测试',
+    unitData: {
+      grammarPoints: [{
+        id: 'g1',
+        key: 'by + 反身代词',
+        pattern: 'by + 反身代词',
+        sentence: 'You should finish it by yourself.',
+        understanding: 'by oneself 表示亲自',
+        steps: [1, 2, 3, 4, 5, 6].map((n) => ({ title: `第${n}步`, detail: '说明' })),
+        translation: '',
+        chunks: [{ en: 'by yourself', zh: '你亲自' }],
+        examples: [{ en: 'She did it by herself.', zh: '她亲自做的。' }],
+        usageTip: 'oneself 随主语变化'
+      }]
+    }
+  })
+  const gAdd = await grammarbook.main({ action: 'add', articleId: 'art-g', pointId: 'g1' })
+  check('语法卡收藏成功', gAdd.code === 0 && gAdd.data.existed === false
+    && gAdd.data.item.key === 'by + 反身代词', gAdd.message)
+  check('分步理解最多 5 步', gAdd.data.item.steps.length === 5, gAdd.data.item.steps.length)
+  check('分块/例句/提示一并保存', gAdd.data.item.chunks.length === 1
+    && gAdd.data.item.examples.length === 1 && gAdd.data.item.usageTip === 'oneself 随主语变化')
+  const gDup = await grammarbook.main({ action: 'add', articleId: 'art-g', pointId: 'g1' })
+  check('同一语法点重复收藏去重', gDup.data.existed === true)
+  const gMissing = await grammarbook.main({ action: 'add', articleId: 'nope', pointId: 'g1' })
+  check('来源文章不存在时拒绝', gMissing.code === 404, gMissing.message)
+  const gList = await grammarbook.main({ action: 'list' })
+  check('语法本列表返回收藏', gList.code === 0 && gList.data.items.length === 1
+    && gList.data.counts.total === 1)
+
+  const REVIEW_DAYS = [1, 3, 7, 15, 30, 90, 180]
+  const gBase = 1700000000000
+  stub.__state.grammarbooks = REVIEW_DAYS.map((_, index) => ({
+    _id: `gb_c${index}`,
+    openid: 'test-openid',
+    createdAt: index + 1,
+    reviewStage: 0,
+    reviewDue: 0,
+    reviewStreak: 0,
+    reviewAt: 0
+  }))
+  const gLog = {}
+  REVIEW_DAYS.forEach((_, index) => {
+    gLog[`gb_c${index}`] = { stage: index, base: gBase, lastAt: 1000 + index }
+  })
+  const curveSync = await grammarbook.main({ action: 'syncReview', log: gLog })
+  check('七档复习进度全部合并', curveSync.code === 0 && curveSync.data.synced === 7, curveSync.data)
+  const curveOk = REVIEW_DAYS.every((days, index) => {
+    const doc = stub.__state.grammarbooks.find((item) => item._id === `gb_c${index}`)
+    return !!doc && doc.reviewStage === index && doc.reviewDue === gBase + days * DAY_MS
+  })
+  check('1/3/7/15/30/90/180 天曲线正确', curveOk)
+  stub.__state.grammarbooks.push({
+    _id: 'gb_clamp',
+    openid: 'test-openid',
+    createdAt: 99,
+    reviewStage: 0,
+    reviewDue: 0,
+    reviewStreak: 0,
+    reviewAt: 0
+  })
+  await grammarbook.main({ action: 'syncReview', log: { gb_clamp: { stage: 99, base: gBase, lastAt: 5000 } } })
+  const clampDoc = stub.__state.grammarbooks.find((item) => item._id === 'gb_clamp')
+  check('超范围档位收敛到半年档', clampDoc.reviewStage === 6
+    && clampDoc.reviewDue === gBase + 180 * DAY_MS, clampDoc)
+  const staleGrammar = await grammarbook.main({
+    action: 'syncReview',
+    log: { gb_c0: { stage: 0, base: gBase, lastAt: 1 } }
+  })
+  check('旧记录不覆盖云端新进度', staleGrammar.data.synced === 0)
+
+  section('[20] 写译内容：结构与 ID 唯一性')
+  const writing = require(path.join(ROOT, 'miniprogram/pkgTranslate/content/writingSets.js'))
+  const sampleA = require(path.join(ROOT, 'miniprogram/pkgTranslate/content/writingSamples.A.js'))
+  const sampleB = require(path.join(ROOT, 'miniprogram/pkgTranslate/content/writingSamples.B.js'))
+  const sampleC = require(path.join(ROOT, 'miniprogram/pkgTranslate/content/writingSamples.C.js'))
+  const sampleD = require(path.join(ROOT, 'miniprogram/pkgTranslate/content/writingSamples.D.js'))
+  const samples = require(path.join(ROOT, 'miniprogram/pkgTranslate/content/writingSamples.js'))
+  const essayIds = writing.essays.map((essay) => essay.id)
+  check('作文题数量与 ID 唯一', writing.essays.length > 100
+    && new Set(essayIds).size === essayIds.length, writing.essays.length)
+  check('作文字段完整', writing.essays.every((essay) => essay.id && essay.level && essay.date
+    && essay.topic && essay.prompt && Array.isArray(essay.outline) && essay.outline.length > 0))
+  check('只含四级/六级', writing.essays.every((essay) => essay.level === '四级' || essay.level === '六级'),
+    Array.from(new Set(writing.essays.map((essay) => essay.level))))
+  const sampleKeys = Object.keys(samples)
+  check('范文按作文 id 挂载', sampleKeys.every((key) => essayIds.indexOf(key) >= 0))
+  check('每篇范文都有正文与来源', sampleKeys.every((key) => samples[key].en
+    && samples[key].en.length > 200 && samples[key].src))
+  const allSampleKeys = Object.keys(sampleA).concat(Object.keys(sampleB), Object.keys(sampleC), Object.keys(sampleD))
+  check('四个分册无重复条目', new Set(allSampleKeys).size === allSampleKeys.length)
+  check('句式 ID 唯一且字段完整', writing.patterns.length > 0
+    && new Set(writing.patterns.map((item) => item.id)).size === writing.patterns.length
+    && writing.patterns.every((item) => item.cat && item.en && item.zh))
+  check('作文页脚注不为空', typeof writing.note === 'string' && writing.note.length > 0)
+
+  section('[21] 共享缓存：过期判定与清理')
+  const cacheApi = analyze.__test
+  check('缓存键区分级别', cacheApi.cacheIdOf('same text', 'cet4') !== cacheApi.cacheIdOf('same text', 'cet6'))
+  check('缓存键忽略空白差异', cacheApi.cacheIdOf('a  b', 'cet4') === cacheApi.cacheIdOf(' a b ', 'cet4'))
+  const drillVersion = require(path.join(ROOT, 'cloud/analyzeArticle/llm.js')).DRILL_VERSION
+  stub.__state.article_cache = [
+    { _id: 'ac_e2e_old', drillVersion, updatedAt: new Date(Date.now() - 120 * DAY_MS), unitData: { vocabulary: [] } },
+    { _id: 'ac_e2e_fresh', drillVersion, updatedAt: new Date(Date.now() - 5 * DAY_MS), unitData: { vocabulary: [] } },
+    { _id: 'ac_e2e_garbage', updatedAt: new Date(Date.now() - 200 * DAY_MS) }
+  ]
+  const expiredRead = await cacheApi.readArticleCache('ac_e2e_old')
+  check('过期缓存读取时当未命中', expiredRead === null)
+  const freshRead = await cacheApi.readArticleCache('ac_e2e_fresh')
+  check('未过期缓存正常命中', !!freshRead && Array.isArray(freshRead.unitData.vocabulary))
+  cacheApi.cleanupExpiredCache()
+  await sleep(20)
+  check('清理删除过期缓存', !stub.__state.article_cache.some((doc) => doc._id === 'ac_e2e_old'
+    || doc._id === 'ac_e2e_garbage'), stub.__state.article_cache.map((doc) => doc._id))
+  check('清理保留未过期缓存', stub.__state.article_cache.some((doc) => doc._id === 'ac_e2e_fresh'))
+  const writeOk = await cacheApi.writeArticleCache('ac_e2e_write', 'cet4', {
+    vocabulary: [{ word: 'x', known: true, meanings: [] }]
+  })
+  const writtenCache = stub.__state.article_cache.find((doc) => doc._id === 'ac_e2e_write')
+  check('写入缓存去掉个人掌握标记', writeOk === true && !!writtenCache
+    && writtenCache.unitData.vocabulary[0].known === undefined, writtenCache && writtenCache.unitData)
 
   console.log(`\n${failed ? `❌ ${failed} 项失败 / ${passed} 项通过` : `✅ 全部通过（${passed} 项）`}`)
   process.exit(failed ? 1 : 0)

@@ -5,6 +5,8 @@ const state = {
   articles: [],
   article_units: [],
   known_words: [],
+  wordbooks: [],
+  grammarbooks: [],
   writes: []
 }
 
@@ -13,6 +15,9 @@ function match(doc, cond) {
     const want = cond[key]
     if (want && want.__in) return want.__in.indexOf(doc[key]) >= 0
     if (want && want.__neq !== undefined) return doc[key] !== want.__neq
+    if (want && want.__lt !== undefined) {
+      return new Date(doc[key] || 0).getTime() < new Date(want.__lt).getTime()
+    }
     return doc[key] === want
   })
 }
@@ -33,6 +38,8 @@ function clone(list) {
 function chain(name) {
   let cond = {}
   let order = null
+  let offset = 0
+  let max = 0
   const api = {
     where(next) { cond = next || {}; return api },
     field() { return api },
@@ -40,7 +47,8 @@ function chain(name) {
       order = { field, dir: dir === 'desc' ? -1 : 1 }
       return api
     },
-    limit() { return api },
+    skip(value) { offset = Math.max(0, Number(value) || 0); return api },
+    limit(value) { max = Math.max(0, Number(value) || 0); return api },
     async get() {
       let list = (state[name] || []).filter((doc) => match(doc, cond))
       if (order) {
@@ -49,6 +57,8 @@ function chain(name) {
           return (a[order.field] > b[order.field] ? 1 : -1) * order.dir
         })
       }
+      if (offset) list = list.slice(offset)
+      if (max) list = list.slice(0, max)
       return { data: clone(list) }
     },
     async update({ data }) {
@@ -68,6 +78,7 @@ function chain(name) {
 const command = {
   in: (values) => ({ __in: values }),
   neq: (value) => ({ __neq: value }),
+  lt: (value) => ({ __lt: value }),
   set: (value) => value,
   remove: () => ({ __remove: true }),
   inc: (value) => ({ __inc: value })
@@ -80,6 +91,8 @@ module.exports = {
     state.articles = articles || []
     state.article_units = units || []
     state.known_words = []
+    state.wordbooks = []
+    state.grammarbooks = []
     state.writes = []
   },
   __writes: () => state.writes,
@@ -101,7 +114,8 @@ module.exports = {
           where: (cond) => chain(name).where(cond),
           field: () => chain(name),
           orderBy: (...args) => chain(name).orderBy(...args),
-          limit: () => chain(name),
+          skip: (value) => chain(name).skip(value),
+          limit: (value) => chain(name).limit(value),
           get: () => chain(name).get(),
           doc(id) {
             return {
