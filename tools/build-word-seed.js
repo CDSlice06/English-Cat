@@ -9,9 +9,8 @@ const DIR = path.join(ROOT, 'cloud/analyzeArticle')
 const OUT = path.join(ROOT, 'miniprogram/pkgWords/data/wordSeed.js')
 const SOURCES = ['cet', 'common', 'extra', 'curated', 'senses']
 
-// 首义的全部义项都要留着：中文反查（如「困惑」→ confusion）靠它命中
-// 只限长度，避免个别词条把整段释义塞进来
-const MAX_DEF = 60
+// 分包有 2MB 上限：释义清洗后体积变小，本地词表尽量全收，生僻词再由云端 suggest 补
+const MAX_WORDS = 16824
 
 const merged = Object.create(null)
 SOURCES.forEach((name) => {
@@ -30,18 +29,58 @@ SOURCES.forEach((name) => {
   })
 })
 
+// 释义清洗规则与 cloud/analyzeArticle/index.js 的 cleanGlossList 保持一致：
+// 拆开 → 去重 → 去包含 / 去近似 → 限量，避免联想列表里出现一长串近义词
+const GLOSS_MAX = 4
+
+function normalizeGloss(text) {
+  return String(text || '')
+    .replace(/…+/g, '…')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.。·:：;；,，、\-—]+|[\s.。·:：;；,，、\-—]+$/g, '')
+    .trim()
+}
+
+function glossKey(text) {
+  return String(text)
+    .replace(/的$/, '')
+    .replace(/帐/g, '账')
+    .replace(/消/g, '销')
+    .replace(/份/g, '分')
+}
+
+function isNearGloss(a, b) {
+  const left = glossKey(a)
+  const right = glossKey(b)
+  if (left === right) return true
+  if (left.indexOf(right) >= 0 || right.indexOf(left) >= 0) return true
+  if (left.length < 2 || right.length < 2) return false
+  if (Math.abs(left.length - right.length) > 2) return false
+  const chars = new Set(left.split(''))
+  const other = new Set(right.split(''))
+  let hit = 0
+  chars.forEach((ch) => { if (other.has(ch)) hit += 1 })
+  return hit / Math.min(chars.size, other.size) >= 0.6
+}
+
+function cleanGlossList(def, cap) {
+  const out = []
+  String(def || '').split(/[,，;；、|]/).forEach((raw) => {
+    const text = normalizeGloss(raw)
+    if (!text || text.length > 24) return
+    if (out.some((item) => isNearGloss(item, text))) return
+    out.push(text)
+  })
+  return out.slice(0, cap)
+}
+
 function shortDef(meanings) {
   const list = Array.isArray(meanings) ? meanings : []
   // 优先展示非生僻义项，其次才是 rare
   const meaning = list.find((item) => item && item.def && !item.rare) || list.find((item) => item && item.def)
   if (!meaning) return ''
   const pos = String(meaning.pos || '').trim()
-  const segments = String(meaning.def || '')
-    .split(/[,，;；、]/)
-    .map((seg) => seg.trim())
-    .filter(Boolean)
-  let text = segments.join(', ')
-  if (text.length > MAX_DEF) text = text.slice(0, MAX_DEF)
+  const text = cleanGlossList(meaning.def, GLOSS_MAX).join(', ')
   return pos ? `${pos} ${text}` : text
 }
 
@@ -62,7 +101,9 @@ rows.sort((a, b) => {
   return a.word < b.word ? -1 : a.word > b.word ? 1 : 0
 })
 
-const body = rows.map((row) => `${row.word}|${row.ph}|${row.def}`).join('\n')
+const kept = rows.slice(0, MAX_WORDS)
+
+const body = kept.map((row) => `${row.word}|${row.ph}|${row.def}`).join('\n')
 const header = '// 本地联想种子词表（生成文件，勿手改）：按词频排序，格式 word|phonetic|简短释义\n'
 fs.writeFileSync(OUT, `${header}module.exports = ${JSON.stringify(body)}\n`, 'utf8')
 

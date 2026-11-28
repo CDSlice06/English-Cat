@@ -40,7 +40,12 @@ const MAX_ARTICLE_CHARS = 14000
 //     英式 -ised 还原与 -aion → -ation 常见拼写纠正，popularize 可带出 popularization
 // 24：新增 base-ecdict.json（ECDICT 全量补充词库，约 2.9 万条），补上词表外正常英文词
 //     （twit / abattoir / nanostructure 等）与它们的词性、音标、词形变化
-const EXTRACT_VERSION = 24
+// 25：词库词形变化扩到 5.8 万条（复数/三单/过去式/过去分词/现在分词/比较级/最高级），
+//     阅读里点 said / women / higher 也能还原到原形；修正 ECDICT 0: 标记误伤的
+//     tsunami / astrophysics 等词，补 app / molten / umami 等语料缺口词
+// 26：补 48 个语料中真实缺失的词条（国籍/地域形容词 Norwegian/Dutch/Korean 等，
+//     以及 eutrophication / derailment / prioritization / checklist / parmesan / titanic 等）
+const EXTRACT_VERSION = 26
 
 function knownDocId(openid) {
   return `kw_${openid}`
@@ -139,6 +144,46 @@ async function loadLearned(openid) {
 let dictCache = null
 let dictError = ''
 
+// 生僻词扩展库（约 21.6 万条，紧凑格式 word → "音标\u0001词性\u0002释义…"），
+// 按首字母分成 26 个分片，查哪个字母的词才解析哪个分片（约 0.5MB），
+// 避免首次查生僻词时一次性解析 11.7MB 把事件循环卡住
+const extShards = Object.create(null)
+
+function extShard(letter) {
+  if (extShards[letter]) return extShards[letter]
+  let data = null
+  try {
+    data = require(`./base-ecdict-ext-${letter}.json`)
+  } catch (error) {
+    data = null
+  }
+  extShards[letter] = data || Object.create(null)
+  return extShards[letter]
+}
+
+function extEntry(word) {
+  const letter = String(word).charAt(0)
+  if (letter < 'a' || letter > 'z') return null
+  const raw = extShard(letter)[word]
+  if (typeof raw !== 'string') return null
+  const at = raw.indexOf('\u0001')
+  const body = at >= 0 ? raw.slice(at + 1) : ''
+  const meanings = body ? body.split('\u0003').map((item) => {
+    const sep = item.indexOf('\u0002')
+    return sep >= 0 ? { pos: item.slice(0, sep), def: item.slice(sep + 1) } : { pos: 'n.', def: item }
+  }) : []
+  return {
+    ph: at >= 0 ? raw.slice(0, at) : '',
+    tags: '',
+    frq: 0,
+    bnc: 0,
+    collins: 0,
+    rank: 0,
+    outside: true,
+    meanings
+  }
+}
+
 // 合并三份词库：cet（四六级大纲词） + common（基础高频词） + senses（熟词生义补丁）
 // cet 优先，common 只补缺失词，senses 对已有词条追加义项或标记生义
 function mergeEntries(base, patch) {
@@ -147,7 +192,7 @@ function mergeEntries(base, patch) {
   ;(patch.meanings || []).forEach((item) => {
     if (!item.pos || !item.def) return
     const segments = String(item.def).split(/[,，;；]/).map((s) => s.trim()).filter(Boolean)
-    const hit = list.find((m) => m.pos === item.pos
+    const hit = list.find((m) => posHas(m.pos, item.pos)
       && segments.some((seg) => String(m.def).indexOf(seg) >= 0))
     if (hit) {
       if (item.rare) hit.rare = true
@@ -753,7 +798,15 @@ const IRREGULAR_PLURALS = Object.assign(Object.create(null), {
   parentheses: 'parenthesis', syntheses: 'synthesis', prognoses: 'prognosis',
   curricula: 'curriculum', appendices: 'appendix', gentlemen: 'gentleman',
   craftsmen: 'craftsman', grandchildren: 'grandchild', millennia: 'millennium',
-  supernovae: 'supernova'
+  supernovae: 'supernova', alumni: 'alumnus', larvae: 'larva', formulae: 'formula',
+  indices: 'index', mosquitoes: 'mosquito', papillae: 'papilla',
+  volcanoes: 'volcano', midwives: 'midwife'
+})
+
+// ECDICT 的 exchange 漏掉的不规则变形：只补词库里确实缺的常见形式
+const EXTRA_IRREGULAR_FORMS = Object.assign(Object.create(null), {
+  gotten: 'get', proven: 'prove', molten: 'melt', wrought: 'work', borne: 'bear',
+  shrunken: 'shrink', shaven: 'shave', mown: 'mow', sawn: 'saw', sown: 'sow', hewn: 'hew'
 })
 
 // 英式拼写与不规则变形：词库按美式拼写收录时也能回到原形
@@ -848,7 +901,8 @@ function categoriesOf(entry) {
   const frq = entry.frq || 0
   const collins = entry.collins || 0
   const meanings = entry.meanings || []
-  const posKinds = new Set(meanings.map((m) => m.pos))
+  const posKinds = new Set()
+  meanings.forEach((m) => String((m && m.pos) || '').split('/').forEach((key) => { if (key) posKinds.add(key) }))
   // 熟词生义：手工标注的生义优先；基础词（core）跨词性的多义也算
   const coreMultiple = tags.indexOf('core') >= 0 && meanings.length >= 2 && posKinds.size >= 2
   if (hasRare(entry) || coreMultiple || (meanings.length >= 3 && frq > 0 && frq < 4000)) categories.push('familiar')
@@ -874,27 +928,92 @@ function isDroppedSense(word, def) {
   return list.some((piece) => String(def || '').indexOf(piece) >= 0)
 }
 
-// 选取释义：同一词性的多条义项合并成一行（词库常把 n. 拆成好几条），
-// 最多 limit 行；标了生义的义项优先保留，避免被常规义项挤掉
+// 词性可能是合并形式（n./v.，来自跨词性重复义项清理），判断时要按段匹配
+function posHas(pos, key) {
+  return String(pos || '').split('/').indexOf(key) >= 0
+}
+
+// 词库原始释义常常把一串近义词堆在一起（州, 状态, 情形, 国家, 政府, 领土, 国务, 社会地位），
+// 直接展示又长又重复。统一做四步：拆开 → 去重 → 去包含 → 限量。
+// 注意：build-word-seed.js 里有一份同规则的精简版，改这里时两边一起改
+const GLOSS_PRIMARY_MAX = 4
+const GLOSS_SECONDARY_MAX = 3
+
+function normalizeGloss(text) {
+  return String(text || '')
+    .replace(/…+/g, '…')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.。·:：;；,，、\-—]+|[\s.。·:：;；,，、\-—]+$/g, '')
+    .trim()
+}
+
+// 比较时忽略句尾的「的」和常见异体字（撤消/撤销、帐/账），
+// 否则「苍白的 / 灰白的」会因为共用「白的」被误判成同一个义项
+function glossKey(text) {
+  return String(text)
+    .replace(/的$/, '')
+    .replace(/帐/g, '账')
+    .replace(/消/g, '销')
+    .replace(/份/g, '分')
+}
+
+// 两条释义是不是说的同一个意思：包含关系（国 / 国家、社会地位 / 地位）
+// 或短词重叠过多（部分 / 局部、认为 / 以为）
+function isNearGloss(a, b) {
+  const left = glossKey(a)
+  const right = glossKey(b)
+  if (left === right) return true
+  if (left.indexOf(right) >= 0 || right.indexOf(left) >= 0) return true
+  if (left.length < 2 || right.length < 2) return false
+  if (Math.abs(left.length - right.length) > 2) return false
+  const chars = new Set(left.split(''))
+  const other = new Set(right.split(''))
+  let hit = 0
+  chars.forEach((ch) => { if (other.has(ch)) hit += 1 })
+  return hit / Math.min(chars.size, other.size) >= 0.6
+}
+
+// 把一条释义串拆成去重后的义项列表；词库按重要性从前往后排，
+// 遇到包含关系时保留先出现的那条（气候 / 气候区 保留「气候」）
+function cleanGlossList(def, cap) {
+  const out = []
+  String(def || '').split(/[,，;；、|]/).forEach((raw) => {
+    const text = normalizeGloss(raw)
+    // 空义项和异常长串（词库脏数据）直接丢掉
+    if (!text || text.length > 24) return
+    if (out.some((item) => isNearGloss(item, text))) return
+    out.push(text)
+  })
+  return out.slice(0, cap)
+}
+
+// 选取释义：同一词性的多行义项先合并再去重，最多 limit 行；标了生义的义项优先保留
 function pickMeanings(entry, limit, word) {
   const all = (entry.meanings || [])
     .filter((m) => m.pos && m.def && !isDroppedSense(word, m.def))
   const merged = []
   all.forEach((m) => {
-    const hit = merged.find((item) => item.pos === m.pos)
+    const parts = String(m.pos || '').split('/')
+    let hit = merged.find((item) => String(item.pos).split('/').some((key) => parts.indexOf(key) >= 0))
     if (!hit) {
-      merged.push({ pos: m.pos, def: m.def, rare: !!m.rare })
-      return
+      hit = { pos: m.pos, defs: [], rare: false }
+      merged.push(hit)
     }
-    if (hit.def.indexOf(m.def) < 0) hit.def = `${hit.def}；${m.def}`
+    // 同词性可能拆成好几行（part 的 v. 有两行），先拼起来统一清洗
+    hit.defs.push(m.def)
     hit.rare = hit.rare || !!m.rare
   })
-  if (merged.length <= limit) return merged
-  const rare = merged.filter((m) => m.rare)
-  const normal = merged.filter((m) => !m.rare)
+  const cleaned = merged.map((item, index) => ({
+    pos: item.pos,
+    def: cleanGlossList(item.defs.join('，'), index === 0 ? GLOSS_PRIMARY_MAX : GLOSS_SECONDARY_MAX).join('，'),
+    rare: item.rare
+  })).filter((item) => item.def)
+  if (cleaned.length <= limit) return cleaned
+  const rare = cleaned.filter((m) => m.rare)
+  const normal = cleaned.filter((m) => !m.rare)
   const keepRare = rare.slice(0, 2)
   const keepNormal = normal.slice(0, Math.max(1, limit - keepRare.length))
-  return merged.filter((m) => keepNormal.indexOf(m) >= 0 || keepRare.indexOf(m) >= 0)
+  return cleaned.filter((m) => keepNormal.indexOf(m) >= 0 || keepRare.indexOf(m) >= 0)
 }
 
 // 常见不可数名词：物质、抽象概念、学科等。词库本身没有可数性字段，
@@ -959,7 +1078,7 @@ function withCount(meanings, word, entry) {
   const count = countOf(word, entry)
   if (!count) return meanings
   return (meanings || []).map((item) => {
-    if (!/^(n|pl)\.$/.test(String(item.pos || '').trim())) return item
+    if (!posHas(item.pos, 'n.') && !posHas(item.pos, 'pl.')) return item
     return Object.assign({}, item, { count })
   })
 }
@@ -974,7 +1093,7 @@ function toMeaning(m) {
 const FUNC_POS = new Set(['prep.', 'conj.', 'pron.', 'art.', 'num.', 'int.', 'aux.'])
 
 function isFunctionWord(meanings) {
-  return meanings.every((m) => !m.rare && FUNC_POS.has(m.pos))
+  return meanings.every((m) => !m.rare && String(m.pos || '').split('/').every((pos) => FUNC_POS.has(pos)))
 }
 
 // 难度分：frq 越大越少见，越值得讲；熟词生义永远排最前
@@ -990,28 +1109,30 @@ function difficultyScore(entry, level) {
   return score
 }
 
-// 词典条目里有没有动词义项：决定变形词是「还原成动词原形」还是「保留原文写法」
+// 词典条目里有没有动词义项：-al 派生词按名词还是形容词处理要用
 function hasVerbSense(entry) {
-  return (entry.meanings || []).some((m) => m.pos === 'v.' && m.def)
+  return (entry.meanings || []).some((m) => posHas(m.pos, 'v.') && m.def)
 }
 
-// 动词变形 → 原形：用词库自带的 forms 反查，覆盖 went / taken 这类不规则变形
-let verbFormCache = null
-function verbFormIndex() {
-  if (verbFormCache) return verbFormCache
+// 词形变化 → 原形：用词库自带的 forms 反查，覆盖 went / taken / women / higher 这类
+// 规则还原看不出来的变化。名词复数和形容词比较级/最高级一并建索引，
+// 否则 women 以外的规则复数、higher 这类比较级会落到「超纲词」
+let formCache = null
+function formIndex() {
+  if (formCache) return formCache
   const DICT = dict()
   // 无原型对象：constructor / toString 这类词条名会撞上 Object.prototype
   const index = Object.create(null)
   Object.keys(DICT).forEach((base) => {
     const entry = DICT[base]
     const forms = entry && entry.forms
-    if (!forms || !hasVerbSense(entry)) return
-    ;['third', 'past', 'pp', 'ing'].forEach((key) => {
+    if (!forms) return
+    ;['third', 'past', 'pp', 'ing', 'plural', 'comp', 'sup'].forEach((key) => {
       const value = typeof forms[key] === 'string' ? forms[key].trim().toLowerCase() : ''
       if (value && value !== base && !index[value]) index[value] = base
     })
   })
-  verbFormCache = index
+  formCache = index
   return index
 }
 
@@ -1022,7 +1143,11 @@ function resolveHead(surface) {
   const irregular = IRREGULAR_PLURALS[surface]
   if (irregular && DICT[irregular]) return { head: irregular, key: irregular, entry: DICT[irregular] }
   if (DICT[surface]) return { head: surface, key: surface, entry: DICT[surface] }
-  const base = verbFormIndex()[surface]
+  const irregularForm = EXTRA_IRREGULAR_FORMS[surface]
+  if (irregularForm && DICT[irregularForm]) {
+    return { head: irregularForm, key: irregularForm, entry: DICT[irregularForm] }
+  }
+  const base = formIndex()[surface]
   if (base && DICT[base]) return { head: base, key: base, entry: DICT[base] }
   const lemma = toLemma(surface)
   if (lemma && DICT[lemma]) {
@@ -1036,10 +1161,13 @@ function resolveHead(surface) {
 // 但词根就是四六级词，不能算超纲词
 const DERIV_STRIP = [
   [/ically$/, 'y'], [/ical$/, 'y'], [/ically$/, 'ic'], [/ical$/, 'ic'],
+  // 名词化后缀要能回到动词原形：rejuvenation → rejuvenate、decision → decide、
+  // application → apply；错的候选会被词库存在性检查过滤掉
+  [/ications?$/, 'y'], [/ations?$/, 'ate'], [/itions?$/, 'ite'], [/utions?$/, 'ute'], [/sions?$/, 'de'],
   [/ations?$/, ''], [/itions?$/, ''], [/tions?$/, ''], [/sions?$/, ''],
   [/ments?$/, ''], [/ances?$/, ''], [/ences?$/, ''],
   [/enc(?:y|ies)$/, 'ent'], [/anc(?:y|ies)$/, 'ant'],
-  [/ities$/, 'y'], [/ity$/, ''], [/ness(es)?$/, ''],
+  [/ities$/, 'y'], [/ity$/, ''], [/iness$/, 'y'], [/ness(es)?$/, ''],
   [/ships?$/, ''], [/ery$/, 'e'], [/ests?$/, ''],
   [/ables?$/, ''], [/ibles?$/, ''], [/ively$/, ''], [/atives?$/, ''], [/itives?$/, ''], [/sives?$/, ''], [/ives?$/, ''],
   [/ably$/, 'able'], [/ibly$/, 'ible'],
@@ -1187,15 +1315,15 @@ function synthesizeSenses(word, entry) {
     ? ['adj.', 'v.', 'n.']
     : (pos === 'adv.' ? ['adj.'] : (actionNoun ? ['v.', 'n.', 'adj.'] : ['n.', 'v.', 'adj.']))
   const source = order
-    .map((key) => (entry.meanings || []).find((m) => m.pos === key && m.def))
+    .map((key) => (entry.meanings || []).find((m) => posHas(m.pos, key) && m.def))
     .find(Boolean)
   if (!source) return []
-  const parts = String(source.def).split(/[,，;；]/).map((s) => s.trim()).filter(Boolean).slice(0, 3)
+  const parts = cleanGlossList(source.def, 3)
   // transparency 的词根是形容词「透明的」：名词去掉「的」，副词换成「地」；名词词根做形容词时补「的」
   const fixed = parts.map((s) => {
     if (pos === 'n.') return s.replace(/的$/, '')
     if (pos === 'adv.') return s.replace(/的$/, '地')
-    if (pos === 'adj.' && source.pos === 'n.' && !/的$/.test(s)) return `${s}的`
+    if (pos === 'adj.' && posHas(source.pos, 'n.') && !/的$/.test(s)) return `${s}的`
     return s
   })
   return [{ pos, definition: fixed.join(', '), rare: false }]
@@ -1792,6 +1920,146 @@ function relatedOf(raw) {
   return { family, similar }
 }
 
+// 专名与缩写（US / GDP / Google）的大小写本身就是词义：
+// US 是美国，us 是我们，必须按原样查表，不能先转小写
+let properCache = null
+function properDict() {
+  if (properCache) return properCache
+  try {
+    properCache = Object.assign(Object.create(null), require('./proper.json'))
+  } catch (error) {
+    properCache = Object.create(null)
+  }
+  return properCache
+}
+
+// 小写反查专名：google → Google、gdp → GDP。
+// 只在普通词库查不到时才用，us / it / who 这类正常词不会被专名抢走
+let properLowerCache = null
+function properLowerIndex() {
+  if (properLowerCache) return properLowerCache
+  const table = properDict()
+  const index = Object.create(null)
+  Object.keys(table).forEach((key) => {
+    const lower = key.toLowerCase()
+    if (lower && !index[lower]) index[lower] = key
+  })
+  properLowerCache = index
+  return index
+}
+
+// 原样命中；U.S. / U.K. / E.U. 这类带点缩写去掉点号后再按全大写匹配
+function properKeyOf(raw) {
+  const text = String(raw || '').trim().replace(/[’]/g, "'")
+  if (!text) return ''
+  const table = properDict()
+  if (table[text]) return text
+  if (text.indexOf('.') >= 0) {
+    const compact = text.replace(/\./g, '')
+    if (compact && /^[A-Z][A-Z0-9]*$/.test(compact) && table[compact]) return compact
+  }
+  return ''
+}
+
+function properEntry(key) {
+  const raw = properDict()[key] || {}
+  const entry = {
+    ph: raw.ph || '',
+    tags: raw.tags || 'outside',
+    frq: raw.frq || 0,
+    bnc: 0,
+    collins: 0,
+    rank: raw.rank || 0,
+    outside: true,
+    meanings: (Array.isArray(raw.meanings) ? raw.meanings : [])
+      .filter((item) => item && item.def)
+      .map((item) => ({ pos: item.pos || 'n.', def: String(item.def) }))
+  }
+  const levels = freqLevelsOf(key.toLowerCase(), entry)
+  return {
+    word: key,
+    phonetic: entry.ph ? `/${entry.ph}/` : '',
+    meanings: entry.meanings.map((item) => ({ pos: item.pos, definition: item.def })),
+    forms: {},
+    derivatives: [],
+    family: [],
+    similar: [],
+    synonyms: [],
+    root: null,
+    confusables: [],
+    freq4: levels.freq4,
+    freq6: levels.freq6,
+    categories: categoriesOf(entry)
+  }
+}
+
+// 连字符复合词：按小写建索引，正文里 Much-needed / much-needed 都能命中
+let compoundCache = null
+function compoundDict() {
+  if (compoundCache) return compoundCache
+  const index = Object.create(null)
+  try {
+    const raw = require('./compound.json')
+    Object.keys(raw).forEach((key) => {
+      const lower = key.toLowerCase()
+      if (!index[lower]) index[lower] = Object.assign({ word: key }, raw[key])
+    })
+  } catch (error) {}
+  compoundCache = index
+  return index
+}
+
+function compoundEntry(word, item) {
+  const def = String((item && item.def) || '').trim()
+  if (!def) return null
+  const key = (item && item.word) || word
+  return {
+    word: key,
+    phonetic: '',
+    meanings: [{ pos: (item && item.pos) || 'adj.', definition: def }],
+    forms: {},
+    derivatives: [],
+    family: [],
+    similar: [],
+    synonyms: [],
+    root: null,
+    confusables: [],
+    freq4: 0,
+    freq6: 0,
+    categories: ['difficult']
+  }
+}
+
+// 词表没收录的连字符词：逐段查词库，全部命中时拼一条组合释义
+// （much-needed → much（许多）+ need（需要）），宁可给出可读线索也不要空着
+function compoundFallback(word) {
+  const parts = String(word || '').split('-').filter(Boolean)
+  if (parts.length < 2 || parts.length > 4) return null
+  const pieces = []
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    if (!/^[a-z0-9']+$/.test(part)) return null
+    const hit = lookupWord(part)
+    if (!hit || !Array.isArray(hit.meanings) || !hit.meanings.length) return null
+    pieces.push(`${part}（${hit.meanings[0].definition}）`)
+  }
+  return {
+    word,
+    phonetic: '',
+    meanings: [{ pos: 'phr.', definition: pieces.join(' + ') }],
+    forms: {},
+    derivatives: [],
+    family: [],
+    similar: [],
+    synonyms: [],
+    root: null,
+    confusables: [],
+    freq4: 0,
+    freq6: 0,
+    categories: ['difficult']
+  }
+}
+
 // 常见拼写偏差：手动录入或原文 OCR 会把 -ation 写成 -aion（popularizaion），
 // 查词前先归一，避免一个字母之差就整条查不到
 function fixCommonTypo(word) {
@@ -1801,9 +2069,48 @@ function fixCommonTypo(word) {
   return word
 }
 
+// 常用搭配：从外刊 / 题库语料里统计出来的真实用法，格式 word|phrase;phrase|原句。
+// 数据放在云函数里，避免小程序分包超过 2MB 上限；客户端按词批量取。
+let collocationMap = null
+
+function collocations() {
+  if (collocationMap) return collocationMap
+  collocationMap = new Map()
+  try {
+    const fs = require('fs')
+    const path = require('path')
+    const raw = fs.readFileSync(path.join(__dirname, 'collocations.txt'), 'utf8')
+    raw.split('\n').forEach((line) => {
+      if (!line) return
+      const parts = line.split('|')
+      const word = String(parts[0] || '').trim().toLowerCase()
+      if (!word) return
+      const phrases = String(parts[1] || '').split(';').map((item) => item.trim()).filter(Boolean)
+      collocationMap.set(word, { phrases: phrases.slice(0, 3), example: String(parts[2] || '') })
+    })
+  } catch (error) {
+    console.error('load collocations failed', error)
+  }
+  return collocationMap
+}
+
+function patternsOf(word) {
+  const hit = collocations().get(String(word || '').trim().toLowerCase())
+  if (!hit) return { patterns: [], patternExample: '' }
+  return {
+    patterns: hit.phrases.map((text) => ({ text, gloss: '' })),
+    patternExample: hit.example || ''
+  }
+}
+
 // 单词查询：供个人词库补全音标、词性释义、变形与派生
 function lookupWord(raw) {
-  const word = fixCommonTypo(String(raw || '').trim().toLowerCase())
+  const original = String(raw || '').trim().replace(/[’]/g, "'").replace(/[–—]/g, '-')
+  // 专名 / 缩写先按原样查：US 是美国，us 是我们，不能一律转小写
+  const properKey = properKeyOf(original)
+  if (properKey) return properEntry(properKey)
+  // 分词会把 COVID-19 的 COVID- 连字符带进来，先去掉首尾连字符
+  const word = fixCommonTypo(original.replace(/^[-'\s]+|[-'\s]+$/g, '').toLowerCase())
   // 允许 5G、3D 这类数字开头的现代词条
   if (!word || !/^[a-z0-9][a-z0-9' -]*$/.test(word)) return null
   const lemma = toLemma(word) || word
@@ -1811,11 +2118,18 @@ function lookupWord(raw) {
   let entry = dict()[lemma]
   // 不规则变形（got / written / gone）在 toLemma 规则里看不出来，用词库 forms 反查
   if (!entry) {
-    const base = verbFormIndex()[word]
+    const base = formIndex()[word]
     if (base && dict()[base]) {
       key = base
       entry = dict()[base]
     }
+  }
+  // 主词库没有的生僻词（dichroism / metantimonate / deeryard）：懒加载扩展库兜底
+  if (!entry) entry = extEntry(lemma)
+  // 连字符复合词：先查整理好的词表（weight-loss / much-needed）
+  if (!entry) {
+    const compound = compoundDict()[word]
+    if (compound) return compoundEntry(word, compound)
   }
   // 连字符写法不一致（likeminded / well being）时按去掉连字符后再匹配一次
   if (!entry) {
@@ -1824,6 +2138,17 @@ function lookupWord(raw) {
       key = compact
       entry = dict()[compact]
     }
+  }
+  // 词表没收录的连字符词：逐段查词库拼出组合释义
+  if (!entry) {
+    const fallback = compoundFallback(word)
+    if (fallback) return fallback
+  }
+  // 小写词库查不到时再反查专名：google → Google、gdp → GDP。
+  // 正常词（us / it / who）在词库里已有条目，不会走到这里
+  if (!entry) {
+    const fallbackKey = properLowerIndex()[word]
+    if (fallbackKey) return properEntry(fallbackKey)
   }
   if (!entry) {
     // 词库没单收的派生词（implementation / abusive）用词根释义兜底，不要直接查不到
@@ -1905,22 +2230,50 @@ function suggestWords(raw, limit) {
   const compare = (a, b) => scoreOf(a) - scoreOf(b) || a.length - b.length || a.localeCompare(b)
   const picked = []
   const taken = new Set()
-  const push = (word) => {
+  const push = (word, entry) => {
     if (!word || taken.has(word) || picked.length >= max) return
-    const entry = all[word]
-    if (!entry) return
+    const item = entry || all[word]
+    if (!item) return
     taken.add(word)
     picked.push({
       word,
-      phonetic: entry.ph ? `/${entry.ph}/` : '',
-      meanings: withCount(pickMeanings(entry, 1, word), word, entry).map(toMeaning),
-      freq4: freqLevelsOf(word, entry).freq4,
-      freq6: freqLevelsOf(word, entry).freq6
+      phonetic: item.ph ? `/${item.ph}/` : '',
+      meanings: withCount(pickMeanings(item, 1, word), word, item).map(toMeaning),
+      freq4: freqLevelsOf(word, item).freq4,
+      freq6: freqLevelsOf(word, item).freq6
     })
+  }
+  // 专名 / 缩写按原样大小写返回：敲 gdp 给 GDP，敲 Google 给 Google
+  const properKey = properKeyOf(raw) || (prefix.length >= 3 ? properLowerIndex()[prefix] : '')
+  const proper = properDict()
+  if (properKey) push(properKey, proper[properKey])
+  if (properKey || /[A-Z]/.test(String(raw || '')) || prefix.length >= 3) {
+    Object.keys(proper)
+      .filter((key) => key !== properKey && key.toLowerCase().indexOf(prefix) === 0)
+      .sort((a, b) => a.length - b.length || a.localeCompare(b))
+      .forEach((key) => push(key, proper[key]))
+    if (picked.length >= max) return picked
   }
 
   // 整词就在词库里（teach / resilience）先给出来
   push(prefix)
+  // 连字符复合词：敲 much 也能带出 much-needed
+  if (prefix.length >= 3) {
+    const compounds = compoundDict()
+    Object.keys(compounds)
+      .filter((key) => key.indexOf(prefix) === 0)
+      .sort((a, b) => a.length - b.length || a.localeCompare(b))
+      .forEach((key) => {
+        const item = compounds[key]
+        push(item.word || key, {
+          tags: 'outside',
+          frq: 0,
+          rank: 0,
+          meanings: [{ pos: item.pos || 'adj.', def: item.def }]
+        })
+      })
+    if (picked.length >= max) return picked
+  }
   Object.keys(all)
     .filter((word) => word !== prefix && word.indexOf(prefix) === 0)
     .sort(compare)
@@ -2205,13 +2558,17 @@ exports.main = async (event = {}) => {
       if (!key || Object.prototype.hasOwnProperty.call(map, key)) return
       const entry = lookupWord(key)
       if (!entry) return
+      const patterns = patternsOf(entry.word || key)
       map[key] = {
         freq4: entry.freq4 || 0,
         freq6: entry.freq6 || 0,
         family: entry.family || [],
         similar: entry.similar || [],
         root: entry.root || null,
-        confusables: entry.confusables || []
+        confusables: entry.confusables || [],
+        // 词卡上的常用搭配随星级一起带回，页面不用再单独请求一次
+        patterns: patterns.patterns,
+        patternExample: patterns.patternExample
       }
     })
     return success(map)
@@ -2223,7 +2580,8 @@ exports.main = async (event = {}) => {
     const words = Array.isArray(event.words) ? event.words.slice(0, 500) : []
     const map = {}
     words.forEach((raw) => {
-      const key = String(raw || '').trim().toLowerCase()
+      // 保留原大小写：US 与 us 是两个词，批量预取也不能混
+      const key = String(raw || '').trim().replace(/[’]/g, "'")
       if (!key || Object.prototype.hasOwnProperty.call(map, key)) return
       const entry = lookupWord(key)
       if (!entry) return
