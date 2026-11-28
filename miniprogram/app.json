@@ -43,7 +43,8 @@
       "root": "pkgTranslate",
       "name": "translate",
       "pages": [
-        "pages/translation/index"
+        "pages/translation/index",
+        "pages/writing/index"
       ]
     }
   ],

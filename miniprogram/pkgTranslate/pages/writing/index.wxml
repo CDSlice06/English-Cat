@@ -1,0 +1,151 @@
+<view class="page trans-page">
+  <view class="th-hero enter">
+    <view class="paper-tape th-tape"></view>
+    <view class="paper-star th-star"></view>
+    <view class="th-stamp en">HAND BOOK</view>
+    <text class="th-kicker en">WRITING · {{totalEssays}} TOPICS</text>
+    <text class="th-title">真题作文手账</text>
+    <text class="th-sub">四六级真题作文按年份整理，配审题提纲与机构范文；高分句式可自己挑着背。</text>
+    <text class="th-scope">题目整理自公开真题与机构解析，个别套次只有要点；范文为机构公开版本，仅供练习参考。</text>
+  </view>
+
+  <view class="th-tabs enter d1">
+    <view
+      wx:for="{{tabs}}"
+      wx:key="key"
+      class="th-tab {{tab === item.key ? 'th-tab-on' : ''}}"
+      data-key="{{item.key}}"
+      bindtap="switchTab"
+    >
+      <text>{{item.label}}</text>
+    </view>
+  </view>
+
+  <!-- 真题作文 -->
+  <block wx:if="{{tab === 'bank'}}">
+    <view class="th-search">
+      <input
+        class="th-search-input"
+        value="{{keyword}}"
+        placeholder="搜题材，如 团队 / 健康 / AI"
+        placeholder-class="th-ph"
+        confirm-type="search"
+        bindinput="onSearch"
+      />
+      <text wx:if="{{keyword}}" class="th-search-clear" catchtap="clearSearch">清空</text>
+    </view>
+
+    <view class="th-filter">
+      <view class="th-seg">
+        <view
+          wx:for="{{levels}}"
+          wx:key="*this"
+          class="th-seg-item {{level === item ? 'th-seg-on' : ''}}"
+          data-level="{{item}}"
+          bindtap="setLevel"
+        >
+          <text>{{item}}</text>
+        </view>
+      </view>
+      <picker mode="selector" range="{{years}}" value="{{yearIndex}}" bindchange="setYear">
+        <view class="th-year">{{years[yearIndex]}}</view>
+      </picker>
+    </view>
+
+    <text wx:if="{{bankCount}}" class="th-count">{{bankCount}}</text>
+
+    <view wx:if="{{bankList.length}}" class="bk-list">
+      <view wx:for="{{bankList}}" wx:key="id" class="bk-card {{item.expanded ? 'bk-card-open' : ''}}">
+        <view class="bk-head" data-id="{{item.id}}" bindtap="toggleCard">
+          <view class="bk-head-copy">
+            <view class="bk-title-row">
+              <text class="bk-topic">{{item.topic}}</text>
+              <text class="bk-badge">{{item.level}}</text>
+              <text class="bk-badge">{{item.type}}</text>
+            </view>
+            <text class="bk-issue">{{item.issue}}</text>
+            <text wx:if="{{!item.expanded}}" class="bk-summary">{{item.zh}}</text>
+          </view>
+          <text class="bk-toggle">{{item.toggleLabel}}</text>
+        </view>
+
+        <block wx:if="{{item.expanded}}">
+          <text class="bk-label">{{item.exact ? '题目原文' : '题目要点'}}</text>
+          <text class="bk-text" user-select="{{true}}">{{item.prompt}}</text>
+
+          <text class="bk-label">中文提示</text>
+          <text class="bk-text">{{item.zh}}</text>
+
+          <text class="bk-label">写作提纲（练习建议）</text>
+          <view class="wz-outline">
+            <view wx:for="{{item.outline}}" wx:key="*this" wx:for-item="step" class="wz-outline-row">
+              <text class="wz-outline-num">{{index + 1}}</text>
+              <text class="wz-outline-text">{{step}}</text>
+            </view>
+          </view>
+
+          <block wx:if="{{item.sample}}">
+            <text class="bk-label">机构范文</text>
+            <view class="bk-sample-box">
+              <text class="bk-sample {{item.sampleRevealed ? '' : 'bk-sample-hidden'}}" user-select="{{item.sampleRevealed}}">{{item.sample.en}}</text>
+              <view wx:if="{{!item.sampleRevealed}}" class="bk-sample-cover" data-id="{{item.id}}" catchtap="toggleSample">
+                <text class="bk-sample-cover-text">查看机构范文</text>
+              </view>
+            </view>
+            <text wx:if="{{item.sampleRevealed}}" class="bk-sample-hide" data-id="{{item.id}}" catchtap="toggleSample">遮回去</text>
+            <text class="bk-sample-src">{{item.sample.src}}</text>
+          </block>
+
+          <text class="bk-label">来源</text>
+          <text class="bk-src">{{item.src}}</text>
+        </block>
+      </view>
+    </view>
+    <view wx:else class="th-empty">
+      <text>没找到，换个关键词或年份试试</text>
+    </view>
+
+    <button class="content-feedback" open-type="feedback">发现题目有误？点此反馈</button>
+  </block>
+
+  <!-- 高分句式 -->
+  <block wx:elif="{{tab === 'patterns'}}">
+    <scroll-view scroll-x class="wz-cats" enhanced show-scrollbar="{{false}}">
+      <view class="wz-cat-row">
+        <view
+          wx:for="{{catList}}"
+          wx:key="*this"
+          class="wz-cat {{cat === item ? 'wz-cat-on' : ''}}"
+          data-cat="{{item}}"
+          bindtap="pickCat"
+        >
+          <text>{{item}}</text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <view class="wz-bar">
+      <text class="wz-bar-count">共 {{patternCount}} 句</text>
+      <text class="wz-bar-picked">已选背 {{pickedCount}} 句</text>
+      <text class="wz-bar-filter {{onlyPicked ? 'wz-bar-filter-on' : ''}}" bindtap="toggleOnlyPicked">{{onlyPicked ? '看全部' : '只看已选'}}</text>
+    </view>
+
+    <view wx:if="{{patterns.length}}" class="wz-list">
+      <view wx:for="{{patterns}}" wx:key="id" class="wz-card {{item.picked ? 'wz-card-picked' : ''}}">
+        <view class="wz-card-head">
+          <text class="wz-cat-tag">{{item.cat}}</text>
+          <view class="wz-pick {{item.picked ? 'wz-pick-on' : ''}}" data-id="{{item.id}}" bindtap="togglePick">
+            <text>{{item.pickLabel}}</text>
+          </view>
+        </view>
+        <text class="wz-en" user-select="{{true}}">{{item.en}}</text>
+        <text class="wz-zh">{{item.zh}}</text>
+      </view>
+    </view>
+    <view wx:else class="th-empty">
+      <text>还没有选背的句子，去「全部」里挑几句吧</text>
+    </view>
+
+    <text class="wz-note">句式是通用写作句型，不是真题原句；考场要替换成具体话题词，别整句照搬。</text>
+  </block>
+</view>

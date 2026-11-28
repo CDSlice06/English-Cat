@@ -112,6 +112,18 @@
       <view class="summary-arrow"></view>
     </view>
 
+    <view class="handbook-entry" hover-class="handbook-entry-hover" data-url="/pkgTranslate/pages/writing/index" bindtap="go">
+      <view class="handbook-icon">
+        <cat-image name="practice-writing" size="small" />
+      </view>
+      <view class="handbook-copy">
+        <text class="handbook-kicker en">WRITING</text>
+        <text class="handbook-title">真题作文手账</text>
+        <text class="handbook-desc">四六级真题作文按年份刷，高分句式自选背诵</text>
+      </view>
+      <view class="summary-arrow"></view>
+    </view>
+
     <view wx:if="{{!readingMode}}" class="summary-entry {{progress.completed === 4 ? 'summary-ready' : ''}}" data-url="/pages/summary/index" bindtap="go">
       <view class="paper-tape summary-tape"></view>
       <view class="summary-icon">
