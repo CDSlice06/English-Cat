@@ -21,6 +21,9 @@ const BOOK_COLLECTION = 'wordbooks'
 const GRAMMAR_COLLECTION = 'grammarbooks'
 // 共享精讲缓存：同一篇正文 + 级别 + 精讲版本只生成一次，其他用户导入同一篇时直接复用
 const ARTICLE_CACHE = 'article_cache'
+// 共享缓存 90 天没更新就视为过期：规则和词库一直在演进，旧内容宁可重算；
+// 过期清理不做定时任务，在写入新缓存时顺手小批量删一批
+const CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 // 单篇正文长度上限：内置外刊最长约 1.23 万字符，放宽到 1.4 万仍远低于模型上下文
 const MAX_ARTICLE_CHARS = 14000
 // 抽取规则版本：规则一变，共享缓存必须跟着失效（与 study 的 EXTRACT_VERSION 对齐）
@@ -428,10 +431,28 @@ async function readArticleCache(id) {
     const res = await db.collection(ARTICLE_CACHE).doc(id).get()
     const doc = (res && res.data) || null
     if (!doc || !doc.unitData || doc.drillVersion !== DRILL_VERSION) return null
+    if (cacheExpired(doc)) return null
     return doc
   } catch (error) {
     // 集合还没建或没有这条缓存，都当作未命中
     return null
+  }
+}
+
+// 惰性过期：读取时判断，过期就当未命中，让本次重新生成覆盖它
+function cacheExpired(doc) {
+  const updatedAt = new Date((doc && doc.updatedAt) || 0).getTime()
+  return !updatedAt || Date.now() - updatedAt > CACHE_TTL_MS
+}
+
+// 写入后顺手清理一批过期缓存。不 await、不报错：清理失败绝不能影响本次分析
+function cleanupExpiredCache() {
+  try {
+    const cutoff = new Date(Date.now() - CACHE_TTL_MS)
+    db.collection(ARTICLE_CACHE).where({ updatedAt: _.lt(cutoff) }).limit(20).remove()
+      .catch(() => {})
+  } catch (error) {
+    // 清理是尽力而为：命令不支持或集合不存在都不影响分析
   }
 }
 
@@ -447,6 +468,7 @@ async function writeArticleCache(id, level, unitData) {
   const data = { level, drillVersion: DRILL_VERSION, unitData: copy, updatedAt: db.serverDate() }
   try {
     await db.collection(ARTICLE_CACHE).doc(id).set({ data })
+    cleanupExpiredCache()
     return true
   } catch (error) {
     // 首次使用时集合可能还不存在：建一次再写，仍失败就放弃缓存并留下真实原因
@@ -457,6 +479,7 @@ async function writeArticleCache(id, level, unitData) {
     }
     try {
       await db.collection(ARTICLE_CACHE).doc(id).set({ data })
+      cleanupExpiredCache()
       return true
     } catch (again) {
       console.log('[ai-analyze] cache write failed', { message: again && again.message })
@@ -2377,7 +2400,9 @@ async function readTextTranslationCache(key) {
   try {
     const res = await db.collection(ARTICLE_CACHE).doc(`tt_${key}`).get()
     const doc = (res && res.data) || null
-    return doc && Array.isArray(doc.sentences) && doc.sentences.length ? doc.sentences : null
+    if (!doc || !Array.isArray(doc.sentences) || !doc.sentences.length) return null
+    if (cacheExpired(doc)) return null
+    return doc.sentences
   } catch (error) {
     // 集合不存在或没有这条记录，都当作未命中
     return null
@@ -2388,6 +2413,7 @@ async function writeTextTranslationCache(key, level, sentences) {
   const data = { level, sentences, updatedAt: db.serverDate() }
   try {
     await db.collection(ARTICLE_CACHE).doc(`tt_${key}`).set({ data })
+    cleanupExpiredCache()
   } catch (error) {
     try {
       await db.createCollection(ARTICLE_CACHE)
@@ -2396,6 +2422,7 @@ async function writeTextTranslationCache(key, level, sentences) {
     }
     try {
       await db.collection(ARTICLE_CACHE).doc(`tt_${key}`).set({ data })
+      cleanupExpiredCache()
     } catch (again) {
       console.log('[ai-analyze] text cache write failed', { message: again && again.message })
     }
@@ -2637,3 +2664,7 @@ exports.main = async (event = {}) => {
     return failure(500, '文章解析没有完成，请稍后重试')
   }
 }
+
+// 回归脚本专用：缓存键与过期清理在 main 里没有可以直接触发的分支，
+// 单独导出给 tests/e2e.js 验证 TTL 与清理行为（云函数调用不受影响）
+exports.__test = { cacheIdOf, readArticleCache, writeArticleCache, cleanupExpiredCache, CACHE_TTL_MS }
